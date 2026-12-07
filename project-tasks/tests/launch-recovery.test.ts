@@ -159,7 +159,7 @@ describe("explicit launch intent", () => {
     expect(request).not.toHaveProperty("firstAgentContext");
     expect(request.title).toBe(input.title);
     if (isolation === "worktree") expect(request.source).toMatchObject({ branchName: `notes/${slugFor(input.launchId).slice(6)}`, worktreeSlug: slugFor(input.launchId) });
-    expect(h.send).toHaveBeenCalledWith(input.prompt, { messageId: `project-notes-${input.launchId}` });
+    expect(h.send).toHaveBeenCalledWith(input.prompt, { messageId: `project-tasks-${input.launchId}` });
     expect(JSON.stringify([h.api.workspaces.create.mock.calls, h.createAgent.mock.calls, h.send.mock.calls])).not.toContain("PRIVATE_NOTE_ONLY");
     expect(await persisted(input.launchId)).toMatchObject({ projectId: note.projectId, isolation });
     expect(await service.status(input.launchId, h.paseo)).not.toHaveProperty("isolation");

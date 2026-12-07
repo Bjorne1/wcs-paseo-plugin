@@ -1,4 +1,5 @@
 import { t } from "../shared/text";
+import { PLUGIN_ID } from "../shared/plugin-id";
 import { createHash, randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { mkdir, rename, open, unlink, chmod, readdir, readFile, readlink, stat } from "node:fs/promises";
@@ -52,7 +53,7 @@ export function paseoHome(env: Record<string, string | undefined> = process.env)
   return path.resolve(home);
 }
 export function defaultStorageRoot(env: Record<string, string | undefined> = process.env): string {
-  return path.join(paseoHome(env), "plugin-data", "project-notes", "boards");
+  return path.join(paseoHome(env), "plugin-data", PLUGIN_ID, "boards");
 }
 
 export async function syncDirectory(folder: string) {

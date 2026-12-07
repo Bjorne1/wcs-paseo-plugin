@@ -1,5 +1,6 @@
 import { currentLanguage } from "../shared/i18n";
 import { t } from "../shared/text";
+import { PLUGIN_ID } from "../shared/plugin-id";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -183,11 +184,11 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const queryClient = useQueryClient();
   const foreground = useForeground();
   const toast = useToast();
-  const statusKey = useMemo(() => ["project-notes", "launch-status", host.id, launchId], [host.id, launchId]);
+  const statusKey = useMemo(() => [PLUGIN_ID, "launch-status", host.id, launchId], [host.id, launchId]);
   const existingWorkspace = form.workspaceMode === "existing";
   const catalogKey = JSON.stringify([form.projectId, form.workspaceMode, form.workspaceId]);
   const options = useQuery({
-    queryKey: ["project-notes", "launch-options", host.id, currentLanguage(), catalogKey],
+    queryKey: [PLUGIN_ID, "launch-options", host.id, currentLanguage(), catalogKey],
     queryFn: () => optionsRpc({
       ...(form.projectId ? { projectId: form.projectId } : {}),
       ...(existingWorkspace ? { existingWorkspace: true, ...(form.workspaceId ? { workspaceId: form.workspaceId } : {}) } : {}),
@@ -242,7 +243,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   };
   useEffect(() => { if (status.data && status.data.launchId === session.launchId) { session.receipt = mergeReceipt(session.receipt, status.data); session.error = session.receipt?.error ?? null; setReceipt(session.receipt); setError(session.error); } }, [status.data, session]);
   useEffect(() => {
-    if (receipt?.stage === "started") void queryClient.invalidateQueries({ queryKey: ["project-notes", "dashboard", host.id] });
+    if (receipt?.stage === "started") void queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, "dashboard", host.id] });
   }, [receipt?.stage, queryClient, host.id]);
   const openResult = (current: LaunchReceipt, auto = false) => {
     try {
@@ -301,7 +302,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
     try {
       const result = await launch(input);
       // Task cards and the note's detail show the new launch.
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", host.id] });
+      void queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, "launches", host.id] });
       session.receipt = mergeReceipt(session.receipt, result); session.error = result.error;
       queryClient.setQueryData(statusKey, session.receipt);
       if (mounted.current) { setReceipt(session.receipt); setError(result.error); }

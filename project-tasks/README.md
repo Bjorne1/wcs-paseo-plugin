@@ -1,14 +1,14 @@
 # 任务看板（Project Tasks）
 
-Paseo 项目看板，版本 **0.12.1**，插件 ID `project-notes`。按项目记录任务、提示词和想法，并能从一条手记直接开工：新建工作区和 Agent，把手记作为第一条消息发出去；常用提示词可设为一键发送，任务卡上能看到它启动的 Agent 现在怎样。需要 Paseo 0.11.1 或更新版本（daemon 与 App 都要满足，旧版本会拒绝加载）。内置英文和简体中文，默认跟随系统，也支持用户自定义语言。
+Paseo 项目看板，版本 **0.12.1**，插件 ID `project-tasks`。按项目记录任务、提示词和想法，并能从一条手记直接开工：新建工作区和 Agent，把手记作为第一条消息发出去；常用提示词可设为一键发送，任务卡上能看到它启动的 Agent 现在怎样。需要 Paseo 0.11.1 或更新版本（daemon 与 App 都要满足，旧版本会拒绝加载）。内置英文和简体中文，默认跟随系统，也支持用户自定义语言。
 
 插件市场的说明页见 [OVERVIEW.md](OVERVIEW.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## Languages / 语言
 
-在 Paseo 的 **Settings → Plugins → Project Notes → Language**（中文界面为「语言」）选择语言。默认「跟随系统」按设备语言选择，没有对应翻译时显示英文。切换后已打开的界面立即更新。CLI 从 `$PASEO_HOME/plugin-data/project-notes/i18n-state.json` 读取同一设置，没有固定语言时使用最近一次设备语言；没有状态时使用英文。已保存的手记和历史正文保持原文。
+在 Paseo 的 **Settings → Plugins → Project Tasks → Language**（中文界面为「语言」）选择语言。默认「跟随系统」按设备语言选择，没有对应翻译时显示英文。切换后已打开的界面立即更新。CLI 从 `$PASEO_HOME/plugin-data/project-tasks/i18n-state.json` 读取同一设置，没有固定语言时使用最近一次设备语言；没有状态时使用英文。已保存的手记和历史正文保持原文。
 
-自定义翻译放在 `~/.paseo/plugin-data/project-notes/locales/`（设置了 `PASEO_HOME` 时位于其下的对应目录）。复制该目录内的 `templates/en.json` 或 `templates/zh-CN.json`，改名为语言代码，例如 `ko.json`；把 `$meta.name` 改成语言自己的名字。翻译各条值并保留 `{placeholder}`。复数使用 CLDR 的 `one`、`other` 等形式，必须提供 `other`。省略或无效条目回退英文；「语言」设置显示覆盖率和具体问题。保存后点「重新读取」再选择该语言。同名 `en.json` 或 `zh-CN.json` 可以覆盖部分内置文字；不要修改会在升级时重写的模板。
+自定义翻译放在 `~/.paseo/plugin-data/project-tasks/locales/`（设置了 `PASEO_HOME` 时位于其下的对应目录）。复制该目录内的 `templates/en.json` 或 `templates/zh-CN.json`，改名为语言代码，例如 `ko.json`；把 `$meta.name` 改成语言自己的名字。翻译各条值并保留 `{placeholder}`。复数使用 CLDR 的 `one`、`other` 等形式，必须提供 `other`。省略或无效条目回退英文；「语言」设置显示覆盖率和具体问题。保存后点「重新读取」再选择该语言。同名 `en.json` 或 `zh-CN.json` 可以覆盖部分内置文字；不要修改会在升级时重写的模板。
 
 贡献内置语言时，提交 PR 添加 `shared/locales/<code>.json`，在 `server/locales.ts` 的 `BUILTIN_CATALOGS` 中增加一项并导入该文件。可以从现有目录复制，保持消息 ID、占位符和复数结构一致。
 
@@ -30,7 +30,7 @@ Paseo 项目看板，版本 **0.12.1**，插件 ID `project-notes`。按项目�
 
 - 当前会话输入框上方的「提示词」胶囊与 `/prompt [关键词]` 共用提示词库。先搜索、选择，再填入 `{{变量}}` 并预览；变量按字面值替换一次，不执行代码，也不改写命令、路径或反引号内容。
 - 网页与 Mac 桌面胶囊在找到当前会话唯一输入框时提供「填入输入框」，已有草稿可选追加或替换，填入后可撤销；用户继续编辑后不会覆盖新内容。它依赖宿主的 `textarea[data-composer-input]` 约定，失效或原生 App 上继续使用「复制到剪贴板」。输入框附件菜单中的「项目手记」可以搜索全部项目及随手记，把任务、提示词或想法附加为草稿上下文。附件保留原文；含变量的提示词请先在胶囊填参并复制。
-- 点选提示词只打开预览。「发送给当前 Agent」会重新检查会话状态：可插话时插话，空闲时发送；待审批或不支持插话的运行中会话要再次确认「中断并发送」（有审批时是「仍然发送」）。不会点一下条目就打断回合。确认时也可以选「等这一轮结束再发」（有审批时是「等审批处理完再发」）：提示词存进插件服务端的队列（`$PASEO_HOME/plugin-data/project-notes/deferred-send.json`），这一轮结束、没有待审批时用自己的消息 ID 自动发出，App 关着也照发。「发送给当前 Agent」也先把提示词全文写进这个账本再发出；发完只留前 160 字预览和结果，保存一周（界面上 30 分钟后就不再显示）；读不了的账本另存一份备查，最多 3 份、一周。选择器里列出这个 Agent 排队的提示词：「排队中」可取消；排队后会话里出现了别人的消息就停在「待确认」，可「仍然发送」或「取消」；送达等结果显示一阵后消失。只有还有提示词在等、App 在前台时每 5 秒刷新一次。「发送给当前 Agent」也由插件服务端发出：服务端拿到这个 Agent 的发送锁后按当时的状态再判断一次，要打断回合或取消审批而你同意的不是这些（比如确认之后又有了新审批，或者那一轮结束、又开始了新的一轮），就不发送，重新给出三个选择；同意后用同一个消息 ID 再发。Agent 没换轮次时只确认一次。发送或排队没收到回复时，再点一次按原来的消息 ID 重试，不会发两份。20 秒内没等到 Agent 开始这一轮，先显示「发送中」。同一条提示词（同一条手记、同样的参数）同一时间只有一条在路上（排队中、发送中、待确认），按服务端记录判断：选择器只显示「已排队」「发送中」或「待确认」，重新选择、重开选择器、换设备都一样；两台设备同时发送只发出一次。没收到发送结果时（插件重载、进程退出），这条停在「待确认」：服务端每分钟去会话记录里找一次，找到了就标「已送达（在会话记录里找到了这条消息）」；「仍然发送」也先查会话记录，没有、且上次发送已过两分钟才重发。未载入（closed）的会话也可发送，已归档会话不可用。斜杠提示词按 provider 的实际能力判断是否需要中断确认。一条提示词最后是「可能已送达」（比如取消了结果不明的那一条）时，选择器提示上次的发送结果不确定，请先核对会话再决定要不要重发。
+- 点选提示词只打开预览。「发送给当前 Agent」会重新检查会话状态：可插话时插话，空闲时发送；待审批或不支持插话的运行中会话要再次确认「中断并发送」（有审批时是「仍然发送」）。不会点一下条目就打断回合。确认时也可以选「等这一轮结束再发」（有审批时是「等审批处理完再发」）：提示词存进插件服务端的队列（`$PASEO_HOME/plugin-data/project-tasks/deferred-send.json`），这一轮结束、没有待审批时用自己的消息 ID 自动发出，App 关着也照发。「发送给当前 Agent」也先把提示词全文写进这个账本再发出；发完只留前 160 字预览和结果，保存一周（界面上 30 分钟后就不再显示）；读不了的账本另存一份备查，最多 3 份、一周。选择器里列出这个 Agent 排队的提示词：「排队中」可取消；排队后会话里出现了别人的消息就停在「待确认」，可「仍然发送」或「取消」；送达等结果显示一阵后消失。只有还有提示词在等、App 在前台时每 5 秒刷新一次。「发送给当前 Agent」也由插件服务端发出：服务端拿到这个 Agent 的发送锁后按当时的状态再判断一次，要打断回合或取消审批而你同意的不是这些（比如确认之后又有了新审批，或者那一轮结束、又开始了新的一轮），就不发送，重新给出三个选择；同意后用同一个消息 ID 再发。Agent 没换轮次时只确认一次。发送或排队没收到回复时，再点一次按原来的消息 ID 重试，不会发两份。20 秒内没等到 Agent 开始这一轮，先显示「发送中」。同一条提示词（同一条手记、同样的参数）同一时间只有一条在路上（排队中、发送中、待确认），按服务端记录判断：选择器只显示「已排队」「发送中」或「待确认」，重新选择、重开选择器、换设备都一样；两台设备同时发送只发出一次。没收到发送结果时（插件重载、进程退出），这条停在「待确认」：服务端每分钟去会话记录里找一次，找到了就标「已送达（在会话记录里找到了这条消息）」；「仍然发送」也先查会话记录，没有、且上次发送已过两分钟才重发。未载入（closed）的会话也可发送，已归档会话不可用。斜杠提示词按 provider 的实际能力判断是否需要中断确认。一条提示词最后是「可能已送达」（比如取消了结果不明的那一条）时，选择器提示上次的发送结果不确定，请先核对会话再决定要不要重发。
 - **斜杠命令前先移除输入框全部附件。** Paseo 0.11.1 在有附件时会跳过插件命令，把 `/notes` 或 `/prompt` 当成普通消息发送给 Agent；插件无法拦截宿主的这条路径。附件应通过宿主的正常消息流程发送。
 - `/notes <文字>` 把文字存为「随手记」里的想法，不请求模型；`/notes` 打开项目面板。胶囊与附件源按需查询，搜索最多返回 40 条。
 - 每条手记的标题、正文或类型改变时保存最近 10 次修改前快照；状态、重点、置顶和移入/移出回收站不占版本。历史保存在独立旁路文件，旧看板首次读取或写入时自动迁出全部历史，先保存历史再移除主文件副本。总览、增量和 CLI `--json` 默认不带历史；详情「修改快照」或 CLI `show --history` 按需读取。恢复快照生成新版本并保留恢复前内容。迁入的旧版本在旁路保留，新产生的历史按最近 10 版轮换。已提交版本键也保存在旁路中，主看板缺键时据此恢复，不把缺键当作淘汰历史的依据。
@@ -74,7 +74,7 @@ Paseo 项目看板，版本 **0.12.1**，插件 ID `project-notes`。按项目�
 
 ```sh
 paseo plugin add git:Bjorne1/wcs-paseo-plugin:project-tasks
-paseo plugin ls project-notes
+paseo plugin ls project-tasks
 ```
 
 Git 安装会在插件目录执行 manifest 里的两步准备：`npm ci --omit=dev --ignore-scripts --no-audit --no-fund` 按锁文件只安装生产依赖 esbuild 和 zod（约 20 MB），`npm run build` 生成命令行工具 `bin/notes.mjs`。daemon 主机需要 npm，并能访问 npm 仓库。插件本身只用 Paseo 提供的库。
@@ -96,7 +96,7 @@ node bin/notes.mjs update ITEM_ID --status doing
 node bin/notes.mjs done ITEM_ID
 ```
 
-将 `ITEM_ID` 换成已有条目的 ID。在其他目录调用时写插件目录的完整路径；通过 Git 安装时可用 `paseo plugin ls project-notes --json` 查看安装目录。
+将 `ITEM_ID` 换成已有条目的 ID。在其他目录调用时写插件目录的完整路径；通过 Git 安装时可用 `paseo plugin ls project-tasks --json` 查看安装目录。
 
 - `--project` 接受 `inbox`、项目 ID、绝对路径或项目名称；省略时先按 `$PASEO_HOME/projects/workspaces.json` 中已登记的 `cwd → projectId` 归属，再匹配项目目录。支持外置 worktree、子目录和符号链接，优先使用 `PASEO_AGENT_CWD`。
 - `--kind task|prompt|idea`，`--status todo|doing|done`，`--high` 重点，`--pinned` 置顶，`--body-file -` 从 stdin 读正文。`--json` 输出机器可读结果。
@@ -122,10 +122,10 @@ CLI 只依赖 zod 和本插件源码（`shared/schema.ts`、`server/store.ts`、
 ## 数据与隐私
 
 ```text
-$PASEO_HOME/plugin-data/project-notes/boards/<项目ID的SHA256>.json
-$PASEO_HOME/plugin-data/project-notes/boards/history/<看板SHA256>.<手记ID>.json
-$PASEO_HOME/plugin-data/project-notes/launches/<launchId>.json
-$PASEO_HOME/plugin-settings/project-notes/quick-prompts.json
+$PASEO_HOME/plugin-data/project-tasks/boards/<项目ID的SHA256>.json
+$PASEO_HOME/plugin-data/project-tasks/boards/history/<看板SHA256>.<手记ID>.json
+$PASEO_HOME/plugin-data/project-tasks/launches/<launchId>.json
+$PASEO_HOME/plugin-settings/project-tasks/quick-prompts.json
 ```
 
 未设置 `PASEO_HOME` 时默认 `~/.paseo`；源码目录不参与数据路径计算。移动、更新或卸载源码不等于迁移或删除笔记，请单独备份上述数据目录。

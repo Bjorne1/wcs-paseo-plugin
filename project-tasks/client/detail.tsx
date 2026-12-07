@@ -1,4 +1,5 @@
 import { t } from "../shared/text";
+import { PLUGIN_ID } from "../shared/plugin-id";
 import { currentLanguage } from "../shared/i18n";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
@@ -24,7 +25,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const [repairRevision, setRepairRevision] = useState<number | null>(null);
   useEffect(() => { setRepairRevision(null); }, [item.id, item.revision]);
   const loadHistory = useRpc(readHistoryRpc);
-  const history = useQuery({ queryKey: ["project-notes", "history", hostId, item.projectId, item.id, item.revision],
+  const history = useQuery({ queryKey: [PLUGIN_ID, "history", hostId, item.projectId, item.id, item.revision],
     queryFn: () => loadHistory({ projectId: item.projectId, itemId: item.id }), enabled: historyOpen,
     retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
   const versions = history.data?.versions ?? [];

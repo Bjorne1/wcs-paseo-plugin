@@ -15,7 +15,7 @@ afterEach(async () => {
 
 async function fixture(state?: unknown, locales: Record<string, unknown> = {}) {
   const home = await mkdtemp(join(tmpdir(), "notes-i18n-")); homes.push(home);
-  const base = join(home, "plugin-data", "project-notes");
+  const base = join(home, "plugin-data", "project-tasks");
   await mkdir(join(base, "locales"), { recursive: true });
   if (state !== undefined) await writeFile(join(base, "i18n-state.json"), JSON.stringify(state));
   for (const [code, catalog] of Object.entries(locales)) await writeFile(join(base, "locales", `${code}.json`), JSON.stringify(catalog));

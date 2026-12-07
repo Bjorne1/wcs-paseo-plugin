@@ -1,5 +1,5 @@
 {
-  "id": "project-notes",
+  "id": "project-tasks",
   "name": "Project Tasks",
   "description": "Tasks, prompts and ideas per project, with one-tap prompt pills, a launcher that shows each started agent on its task, and an agent CLI. English and Simplified Chinese plus user-defined languages.",
   "icon": "assets/icon.png",

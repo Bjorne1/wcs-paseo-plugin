@@ -137,7 +137,7 @@ describe("project-notes.deferred RPCs", () => {
       await call(contract, input, a.paseo);
       expect(use, contract.name).toHaveBeenCalledWith(a.paseo);
     }
-    const file = JSON.parse(await readFile(join(home, "plugin-data", "project-notes", "deferred-send.json"), "utf8")) as { receipts: { messageId: string; state: string; source: string }[] };
+    const file = JSON.parse(await readFile(join(home, "plugin-data", "project-tasks", "deferred-send.json"), "utf8")) as { receipts: { messageId: string; state: string; source: string }[] };
     expect(file.receipts.map(({ messageId, state, source }) => ({ messageId, state, source }))).toEqual([{ messageId: "message-0001", state: "canceled", source: "手记 #3f1c2d4e 提示词" }]);
     expect(a.sent).toEqual([]);
     await cleanup();

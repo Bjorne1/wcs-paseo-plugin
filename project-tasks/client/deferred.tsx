@@ -1,4 +1,5 @@
 import { t } from "../shared/text";
+import { PLUGIN_ID } from "../shared/plugin-id";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/react-native";
@@ -21,7 +22,7 @@ import { useForeground } from "./use-foreground";
 export function useDeferredQueue(hostId: string, agentId: string | undefined) {
   const list = useRpc(notesDeferred.list), sendRpc = useRpc(notesDeferred.send), enqueueRpc = useRpc(notesDeferred.enqueue), cancelRpc = useRpc(notesDeferred.cancel), resumeRpc = useRpc(notesDeferred.resume);
   const queryClient = useQueryClient(), foreground = useForeground();
-  const key = useMemo(() => ["project-notes", "deferred", hostId, agentId ?? ""] as const, [hostId, agentId]);
+  const key = useMemo(() => [PLUGIN_ID, "deferred", hostId, agentId ?? ""] as const, [hostId, agentId]);
   const query = useQuery({ queryKey: key, queryFn: () => list({ agentId }), enabled: !!agentId, retry: false, staleTime: 2_000, refetchOnWindowFocus: false, refetchInterval: current => deferredPollInterval(current.state.data, foreground) });
   const put = useCallback((view: DeferredView | null) => {
     if (view) queryClient.setQueryData<DeferredView[]>(key, (previous = []) => [view, ...previous.filter(entry => entry.messageId !== view.messageId)]);

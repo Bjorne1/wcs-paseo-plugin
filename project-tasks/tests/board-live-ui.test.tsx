@@ -84,7 +84,7 @@ function fakeQuick(initial: QuickEntry[]) {
   return store;
 }
 const lite = (patch: Record<string, unknown>) => liteAgent({ id: "agent-1", workspaceId: "ws-1", provider: "example", status: "running", pendingPermissions: [], title: "修复登录超时", createdAt: now, updatedAt: "2026-10-15T08:30:00.000Z",
-  labels: { "project-notes.item-id": taskId, "project-notes.launch-id": "launch-0001" }, ...patch } as never)!;
+  labels: { "project-tasks.item-id": taskId, "project-tasks.launch-id": "launch-0001" }, ...patch } as never)!;
 
 let renderer: ReactTestRenderer;
 const navigation = { openAgent: vi.fn(), openWorkspace: vi.fn() };

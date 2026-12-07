@@ -94,7 +94,7 @@ function host(paseo: FakePaseo) {
 }
 
 let home = "";
-beforeEach(async () => { home = await mkdtemp(join(tmpdir(), "project-notes-rpc-")); process.env.PASEO_HOME = home; await mkdir(join(home, "plugin-data/project-notes"), { recursive: true }); await writeFile(join(home, "plugin-data/project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" })); });
+beforeEach(async () => { home = await mkdtemp(join(tmpdir(), "project-notes-rpc-")); process.env.PASEO_HOME = home; await mkdir(join(home, "plugin-data/project-tasks"), { recursive: true }); await writeFile(join(home, "plugin-data/project-tasks/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" })); });
 afterEach(async () => { await rm(home, { recursive: true, force: true }); });
 
 describe("board RPCs", () => {
@@ -225,24 +225,24 @@ describe("launch RPCs", () => {
     const done = await settle(call, "launch-test-0001");
     expect(done).toMatchObject({ stage: "started", workspaceId: "wks_0000000000000001", agentId: "agent-1", error: null });
     expect(paseo.log.workspaces).toEqual([{
-      idempotencyKey: "project-notes:launch-test-0001:workspace", title: "上线检查",
+      idempotencyKey: "project-tasks:launch-test-0001:workspace", title: "上线检查",
       source: expect.objectContaining({ kind: "worktree", projectId: "prj_git", cwd: "/repo/git", action: "branch-off", baseBranch: "main", branchName: expect.stringMatching(/^notes\/[a-f0-9]{12}$/) }),
     }]);
     expect(paseo.log.agents).toEqual([expect.objectContaining({
-      idempotencyKey: "project-notes:launch-test-0001:agent", title: "上线检查", autoArchive: false,
+      idempotencyKey: "project-tasks:launch-test-0001:agent", title: "上线检查", autoArchive: false,
       config: { provider: "claude/m1", modeId: "auto", thinkingOptionId: "high" },
-      labels: { "project-notes.launch-id": "launch-test-0001", "project-notes.item-id": itemId },
+      labels: { "project-tasks.launch-id": "launch-test-0001", "project-tasks.item-id": itemId },
     })]);
-    expect(paseo.log.sends).toEqual([["agent-1", "上线检查\n\n逐项核对", { messageId: "project-notes-launch-test-0001" }]]);
+    expect(paseo.log.sends).toEqual([["agent-1", "上线检查\n\n逐项核对", { messageId: "project-tasks-launch-test-0001" }]]);
     expect((await call(readBoardRpc, { projectId: "__inbox__" })).items.find(item => item.id === itemId)?.status).toBe("doing");
     expect(paseo.log.workspaces[0]).not.toHaveProperty("firstAgentContext");
     // Double tap / retry: the same intent replays the receipt and creates nothing.
     expect(await call(launchRpc, launchInput(itemId))).toMatchObject({ stage: "started", replayed: true, agentId: "agent-1" });
     await expect(call(launchRpc, launchInput(itemId, { title: "另一件事" }))).rejects.toThrow(/已经用于不同内容/);
     expect(paseo.log.workspaces).toHaveLength(1);
-    const journal = JSON.parse(await readFile(join(home, "plugin-data", "project-notes", "launches", "launch-test-0001.json"), "utf8"));
+    const journal = JSON.parse(await readFile(join(home, "plugin-data", "project-tasks", "launches", "launch-test-0001.json"), "utf8"));
     expect(journal).toMatchObject({ stage: "started", agentId: "agent-1" });
-    expect((await readdir(join(home, "plugin-data", "project-notes", "launches"))).filter(name => name.endsWith(".tmp"))).toEqual([]);
+    expect((await readdir(join(home, "plugin-data", "project-tasks", "launches"))).filter(name => name.endsWith(".tmp"))).toEqual([]);
   });
 
   it("deduplicates concurrent taps and overlapping plugin processes", async () => {
@@ -265,7 +265,7 @@ describe("launch RPCs", () => {
     const itemId = created.board.items[0]!.id;
     await call(launchRpc, launchInput(itemId, { launchId: "launch-source-context", sourceProjectId: "prj_git", prompt: "只执行这个经过修改的任务", title: "新的工作区标题" }));
     expect(await settle(call, "launch-source-context")).toMatchObject({ stage: "started" });
-    expect(paseo.log.sends).toEqual([["agent-1", "只执行这个经过修改的任务", { messageId: "project-notes-launch-source-context" }]]);
+    expect(paseo.log.sends).toEqual([["agent-1", "只执行这个经过修改的任务", { messageId: "project-tasks-launch-source-context" }]]);
     expect(paseo.log.workspaces[0]).not.toHaveProperty("firstAgentContext");
   });
 
@@ -328,7 +328,7 @@ describe("launch RPCs", () => {
     expect(receipt.error).toMatch(/^(工作区失败)+工作区失…。工作区或会话可能已经创建，请先检查，不会自动重复启动。$/);
     expect(Array.from(receipt.error!).length).toBeLessThan(560);
     // A journal from an older version with an uncapped error is capped on the way out too.
-    const launches = join(home, "plugin-data", "project-notes", "launches");
+    const launches = join(home, "plugin-data", "project-tasks", "launches");
     await writeFile(join(launches, "launch-old-error.json"), JSON.stringify({ launchId: "launch-old-error", inputHash: "x", stage: "uncertain", workspaceId: null, agentId: null, error: "旧".repeat(5_000) }));
     expect(Array.from((await call(launchStatusRpc, { launchId: "launch-old-error" }))!.error!).length).toBeLessThanOrEqual(600);
   });
@@ -344,14 +344,14 @@ describe("launch RPCs", () => {
 
   it("reports an interrupted launch as uncertain and looks up, never creates, what already exists", async () => {
     const paseo = fakePaseo();
-    const launches = join(home, "plugin-data", "project-notes", "launches");
+    const launches = join(home, "plugin-data", "project-tasks", "launches");
     await (await import("node:fs/promises")).mkdir(launches, { recursive: true });
     await writeFile(join(launches, "launch-interrupted.json"), JSON.stringify({ launchId: "launch-interrupted", inputHash: "x", stage: "creating_agent", workspaceId: "wks_0000000000000009", agentId: null, error: null }));
-    paseo.agents.list.mockResolvedValueOnce({ requestId: "r", entries: [{ agent: { id: "agent-9", workspaceId: "wks_0000000000000009", labels: { "project-notes.launch-id": "launch-interrupted" } } }], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } });
+    paseo.agents.list.mockResolvedValueOnce({ requestId: "r", entries: [{ agent: { id: "agent-9", workspaceId: "wks_0000000000000009", labels: { "project-tasks.launch-id": "launch-interrupted" } } }], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } });
     const { call } = host(paseo); // a fresh plugin process
     const status = await call(launchStatusRpc, { launchId: "launch-interrupted" });
     expect(status).toMatchObject({ stage: "uncertain", workspaceId: "wks_0000000000000009", agentId: "agent-9", replayed: true, error: expect.stringMatching(/启动流程已中断/) });
-    expect(paseo.agents.list).toHaveBeenCalledWith(expect.objectContaining({ filter: { labels: { "project-notes.launch-id": "launch-interrupted" }, includeArchived: true } }));
+    expect(paseo.agents.list).toHaveBeenCalledWith(expect.objectContaining({ filter: { labels: { "project-tasks.launch-id": "launch-interrupted" }, includeArchived: true } }));
     expect(paseo.workspaces.create).not.toHaveBeenCalled();
     // A failing lookup still answers.
     await writeFile(join(launches, "launch-interrupted-2.json"), JSON.stringify({ launchId: "launch-interrupted-2", inputHash: "x", stage: "creating_workspace", workspaceId: null, agentId: null, error: null }));
@@ -361,7 +361,7 @@ describe("launch RPCs", () => {
   });
 
   it("durably rejects an interrupted prepared launch only after read-only lookups find no resources", async () => {
-    const paseo = fakePaseo(), launches = join(home, "plugin-data", "project-notes", "launches");
+    const paseo = fakePaseo(), launches = join(home, "plugin-data", "project-tasks", "launches");
     await (await import("node:fs/promises")).mkdir(launches, { recursive: true });
     const launchId = "launch-prepared-empty", file = join(launches, `${launchId}.json`);
     await writeFile(file, JSON.stringify({ launchId, inputHash: "x", projectId: "prj_git", isolation: "worktree", stage: "prepared", workspaceId: null, agentId: null, error: null }));
@@ -376,11 +376,11 @@ describe("launch RPCs", () => {
   });
 
   it.each(["agent", "workspace", "offline", "incomplete"])("keeps prepared recovery uncertain when lookup is %s", async scenario => {
-    const paseo = fakePaseo(), launches = join(home, "plugin-data", "project-notes", "launches");
+    const paseo = fakePaseo(), launches = join(home, "plugin-data", "project-tasks", "launches");
     await (await import("node:fs/promises")).mkdir(launches, { recursive: true });
     const launchId = `launch-prepared-${scenario}`, file = join(launches, `${launchId}.json`);
     await writeFile(file, JSON.stringify({ launchId, inputHash: "x", stage: "prepared", workspaceId: null, agentId: null, error: null }));
-    if (scenario === "agent") paseo.agents.list.mockResolvedValueOnce({ requestId: "r", entries: [{ agent: { id: "found-agent", workspaceId: "wks_found", labels: { "project-notes.launch-id": launchId } } }], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } });
+    if (scenario === "agent") paseo.agents.list.mockResolvedValueOnce({ requestId: "r", entries: [{ agent: { id: "found-agent", workspaceId: "wks_found", labels: { "project-tasks.launch-id": launchId } } }], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } });
     if (scenario === "workspace") paseo.workspaces.list.mockResolvedValueOnce({ requestId: "r", entries: [{ id: "wks_found", worktreeSlug: `notes-${createHash("sha256").update(launchId).digest("hex").slice(0, 12)}` }], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } });
     if (scenario === "offline") paseo.workspaces.list.mockRejectedValueOnce(new Error("offline"));
     if (scenario === "incomplete") paseo.workspaces.list.mockResolvedValueOnce({ requestId: "r", entries: [], pageInfo: { nextCursor: null, prevCursor: null, hasMore: true } });
@@ -403,10 +403,10 @@ describe("launch RPCs", () => {
     expect(await call(launchStatusRpc, { launchId })).toMatchObject({ stage: "uncertain", agentId: null });
     paseo.agents.list.mockRejectedValueOnce(new Error("暂时离线"));
     expect(await call(launchStatusRpc, { launchId })).toMatchObject({ stage: "uncertain", agentId: null });
-    paseo.agents.list.mockResolvedValueOnce({ requestId: "r", entries: [{ agent: { id: "recovered-agent", workspaceId: "wks_2222222222222222", labels: { "project-notes.launch-id": launchId } } }], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } });
+    paseo.agents.list.mockResolvedValueOnce({ requestId: "r", entries: [{ agent: { id: "recovered-agent", workspaceId: "wks_2222222222222222", labels: { "project-tasks.launch-id": launchId } } }], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } });
     const found = await call(launchStatusRpc, { launchId });
     expect(found).toMatchObject({ stage: "uncertain", agentId: "recovered-agent", workspaceId: "wks_2222222222222222", error: expect.stringContaining("创建响应丢失") });
-    const saved = JSON.parse(await readFile(join(home, "plugin-data", "project-notes", "launches", `${launchId}.json`), "utf8"));
+    const saved = JSON.parse(await readFile(join(home, "plugin-data", "project-tasks", "launches", `${launchId}.json`), "utf8"));
     expect(saved).toMatchObject({ stage: "uncertain", agentId: "recovered-agent" });
     const reads = paseo.agents.list.mock.calls.length;
     expect(await host(paseo).call(launchStatusRpc, { launchId })).toMatchObject({ stage: "uncertain", agentId: "recovered-agent" });
@@ -447,7 +447,7 @@ describe("launch RPCs", () => {
     expect(stopped).toBe(false);
     release(); await stopping;
     expect(await call(launchStatusRpc, { launchId })).toMatchObject({ stage: "rejected", error: expect.stringContaining("尚未创建") });
-    const stored = JSON.parse(await readFile(join(home, "plugin-data", "project-notes", "launches", `${launchId}.json`), "utf8"));
+    const stored = JSON.parse(await readFile(join(home, "plugin-data", "project-tasks", "launches", `${launchId}.json`), "utf8"));
     expect(stored.stage).toBe("rejected");
     expect(paseo.workspaces.create).not.toHaveBeenCalled();
   });

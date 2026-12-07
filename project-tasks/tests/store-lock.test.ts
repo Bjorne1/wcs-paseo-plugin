@@ -136,8 +136,8 @@ describe("bin/notes.mjs processes and the plugin store", () => {
 
   it("keeps history out of default CLI JSON and fetches it only for show --history", async () => {
     const home = await temp("project-notes-cli-history-");
-    await mkdir(join(home, "plugin-data/project-notes"), { recursive: true });
-    await writeFile(join(home, "plugin-data/project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
+    await mkdir(join(home, "plugin-data/project-tasks"), { recursive: true });
+    await writeFile(join(home, "plugin-data/project-tasks/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
     const env = { ...process.env, PASEO_HOME: home, PATH: `${bin}:${process.env.PATH}` };
     const json = async (...args: string[]) => JSON.parse((await run(process.execPath, [cli, ...args, "--json"], { env })).stdout);
     const created = await json("add", "--project", "inbox", "--title", "命令行历史", "--body", "原来的完整正文");
@@ -150,7 +150,7 @@ describe("bin/notes.mjs processes and the plugin store", () => {
     expect((await json("show", created.itemId, "--history")).history).toEqual([expect.objectContaining({ body: "原来的完整正文", revision: 1 })]);
     const human = (await run(process.execPath, [cli, "show", created.itemId, "--history"], { env })).stdout;
     expect(human).toContain("第 1 版"); expect(human).toContain("原来的完整正文");
-    const histories = join(home, "plugin-data", "project-notes", "boards", "history");
+    const histories = join(home, "plugin-data", "project-tasks", "boards", "history");
     const sidecar = (await readdir(histories)).find(name => name.endsWith(`.${created.itemId}.json`))!;
     await rm(join(histories, sidecar));
     expect(await json("show", created.itemId, "--history")).toMatchObject({ body: "现在的正文", history: [], historyMissing: true, historyMissingCount: 1 });
@@ -160,10 +160,10 @@ describe("bin/notes.mjs processes and the plugin store", () => {
 
   it("serializes concurrent CLI processes and in-process writes, and the dashboard sees every CLI write", async () => {
     const home = await temp("project-notes-cli-home-");
-    await mkdir(join(home, "plugin-data/project-notes"), { recursive: true });
-    await writeFile(join(home, "plugin-data/project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
+    await mkdir(join(home, "plugin-data/project-tasks"), { recursive: true });
+    await writeFile(join(home, "plugin-data/project-tasks/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
     const env = { ...process.env, PASEO_HOME: home, PATH: `${bin}:${process.env.PATH}` };
-    const store = new BoardStore(join(home, "plugin-data", "project-notes", "boards"));
+    const store = new BoardStore(join(home, "plugin-data", "project-tasks", "boards"));
     const projects = { projects: { list: async () => ({ projects: [] }), subscribe: () => () => {} } };
     const dashboard = new DashboardService(store, new ProjectDirectory());
     const first = await dashboard.read(projects as never);
@@ -175,7 +175,7 @@ describe("bin/notes.mjs processes and the plugin store", () => {
     expect(board.items).toHaveLength(10);
     expect(board.revision).toBe(10);
     expect(new Set(board.items.map(item => item.title)).size).toBe(10);
-    const boardsDir = join(home, "plugin-data", "project-notes", "boards");
+    const boardsDir = join(home, "plugin-data", "project-tasks", "boards");
     expect((await readdir(boardsDir)).filter(name => name.endsWith(".lock") || name.endsWith(".tmp"))).toEqual([]);
     const next = await dashboard.read(projects as never, first.revision);
     expect(next.unchanged).toBeFalsy();
@@ -192,10 +192,10 @@ describe("bin/notes.mjs processes and the plugin store", () => {
 
   it("lets CLI processes and plugin writes that all find a crashed writer's lock land every write", async () => {
     const home = await temp("project-notes-cli-home-");
-    await mkdir(join(home, "plugin-data/project-notes"), { recursive: true });
-    await writeFile(join(home, "plugin-data/project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
+    await mkdir(join(home, "plugin-data/project-tasks"), { recursive: true });
+    await writeFile(join(home, "plugin-data/project-tasks/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
     const env = { ...process.env, PASEO_HOME: home, PATH: `${bin}:${process.env.PATH}` };
-    const boards = join(home, "plugin-data", "project-notes", "boards");
+    const boards = join(home, "plugin-data", "project-tasks", "boards");
     const store = new BoardStore(boards);
     await store.write({ projectId: "__inbox__", requestId: "seed-inbox-1", operation: create("种子") });
     const lock = join(boards, (await readdir(boards)).find(name => name.endsWith(".json"))! + ".lock");

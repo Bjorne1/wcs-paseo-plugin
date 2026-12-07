@@ -1,4 +1,5 @@
 import { t } from "../shared/text";
+import { ITEM_LABEL, LAUNCH_LABEL, PLUGIN_ID } from "../shared/plugin-id";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, rename, unlink } from "node:fs/promises";
@@ -72,8 +73,6 @@ const MAX_JOURNAL_BYTES = 64 * 1024;
 const MAX_LISTED_RECORDS = 500;
 const JOURNAL_FILE = /^[a-zA-Z0-9_-]{8,100}\.json$/;
 const PENDING_STAGES = new Set<LaunchReceipt["stage"]>(["prepared", "creating_workspace", "workspace_ready", "creating_agent", "agent_ready", "sending"]);
-/** The labels `start()` puts on the agent it creates. */
-export const LAUNCH_LABEL = "project-notes.launch-id", ITEM_LABEL = "project-notes.item-id";
 const terminal = (stage: LaunchReceipt["stage"]) => stage === "started" || stage === "rejected" || stage === "uncertain";
 
 export async function loadLaunchProviders(paseo: Paseo, cwd?: string): Promise<LaunchProvider[]> {
@@ -306,7 +305,7 @@ export class LaunchService {
         record.stage = "creating_workspace"; await this.save(record); this.checkAlive();
         const suffix = launchSuffix(input.launchId);
         workspace = await paseo.workspaces.create({
-          idempotencyKey: `project-notes:${input.launchId}:workspace`,
+          idempotencyKey: `${PLUGIN_ID}:${input.launchId}:workspace`,
           title: input.title,
           source: input.isolation === "worktree" ? {
             kind: "worktree", projectId: prepared.project.id, cwd: prepared.project.path,
@@ -318,7 +317,7 @@ export class LaunchService {
       record.workspaceId = workspace.id; record.stage = "workspace_ready"; await this.save(record);
       this.checkAlive(); record.stage = "creating_agent"; await this.save(record); this.checkAlive();
       const agent = await workspace.agents.create({
-        idempotencyKey: `project-notes:${input.launchId}:agent`,
+        idempotencyKey: `${PLUGIN_ID}:${input.launchId}:agent`,
         config: {
           provider: `${input.provider}/${input.model}`,
           ...(input.modeId ? { modeId: input.modeId } : {}),
@@ -330,7 +329,7 @@ export class LaunchService {
       });
       record.agentId = agent.id; record.stage = "agent_ready"; await this.save(record);
       this.checkAlive(); record.stage = "sending"; await this.save(record); this.checkAlive();
-      await agent.send(input.prompt, { messageId: `project-notes-${input.launchId}` });
+      await agent.send(input.prompt, { messageId: `${PLUGIN_ID}-${input.launchId}` });
       record.startedAt = new Date().toISOString();
       try { await this.boards.markTaskStarted(input.sourceProjectId, input.itemId, input.launchId); }
       catch (error) { record.error = t("serverLaunch.boardStatusFailed", { cause: clip(message(error), 350) }); }

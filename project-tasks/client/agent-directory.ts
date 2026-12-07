@@ -1,3 +1,4 @@
+import { ITEM_LABEL, LAUNCH_LABEL } from "../shared/plugin-id";
 import type { PaseoAgentListResult, PaseoAgentUpdate, PaseoApi } from "./paseo-types";
 
 /**
@@ -55,7 +56,7 @@ export function liteAgent(raw: RawAgent): AgentLite | null {
     pending: (raw.pendingPermissions ?? []).map(entry => (entry as { id?: unknown } | null)?.id).filter((id): id is string => typeof id === "string").sort(),
     attention: raw.requiresAttention ? raw.attentionReason ?? "finished" : null, turn, title: raw.title ?? null,
     createdAt: raw.createdAt ?? null, updatedAt: raw.updatedAt ?? null, lastUserMessageAt: raw.lastUserMessageAt ?? null, attentionAt: raw.attentionTimestamp ?? null,
-    itemId: label(raw, "project-notes.item-id"), launchId: label(raw, "project-notes.launch-id"), parentId: label(raw, "paseo.parent-agent-id"),
+    itemId: label(raw, ITEM_LABEL), launchId: label(raw, LAUNCH_LABEL), parentId: label(raw, "paseo.parent-agent-id"),
   };
 }
 

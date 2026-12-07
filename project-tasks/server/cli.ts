@@ -22,6 +22,7 @@ import {
 } from "../shared/schema";
 import { BoardStore, defaultStorageRoot, paseoHome } from "./store";
 import { t } from "../shared/text";
+import { PLUGIN_ID } from "../shared/plugin-id";
 import { assembleCatalog, bindTranslator, checkCatalog, createTranslator, joinList, normalizeLanguage, resolveLanguage, type Catalog } from "../shared/i18n";
 import { BUILTIN_CATALOGS } from "./locales";
 
@@ -393,7 +394,7 @@ async function localeJson(file: string, maxBytes: number): Promise<unknown> {
 
 /** The standalone CLI follows the plugin's saved setting, then its most recent device language. */
 export async function loadCliLanguage(env: Record<string, string | undefined>): Promise<string> {
-  const base = path.join(paseoHome(env), "plugin-data", "project-notes");
+  const base = path.join(paseoHome(env), "plugin-data", PLUGIN_ID);
   const builtins: Readonly<Record<string, readonly Catalog[]>> = BUILTIN_CATALOGS;
   const english = builtins.en!, chinese = builtins["zh-CN"]!;
   const reference = assembleCatalog([...english, ...chinese]);

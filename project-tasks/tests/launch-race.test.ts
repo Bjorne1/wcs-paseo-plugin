@@ -55,7 +55,7 @@ function fakePaseo() {
   const createAgent = vi.fn(async () => ({ id: "created-agent", send }));
   const catalogue = { entries: [{ provider: "example", status: "ready", models: [{ id: "default", label: "默认" }] }] };
   const api = {
-    agents: { list: vi.fn(async () => ({ entries: [{ agent: { id: "recovered-agent", workspaceId: "workspace-one", labels: { "project-notes.launch-id": launchId } } }] })) },
+    agents: { list: vi.fn(async () => ({ entries: [{ agent: { id: "recovered-agent", workspaceId: "workspace-one", labels: { "project-tasks.launch-id": launchId } } }] })) },
     workspaces: { create: vi.fn(async () => ({ id: "workspace-one", agents: { create: createAgent } })) },
     projects: { list: async () => ({ projects: [{ projectId: note.projectId, projectDisplayName: "示例项目", projectRootPath: "/example", projectKind: "non_git" }] }), subscribe: () => () => {} },
     providers: { snapshot: vi.fn(async () => catalogue) },

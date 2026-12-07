@@ -13,6 +13,6 @@ process.env.TZ = "UTC";
 // Agent shells inherit PASEO_HOME=~/.paseo. Anything that falls back to the default store must land in a throwaway home.
 const home = mkdtempSync(join(tmpdir(), "project-notes-home-"));
 process.env.PASEO_HOME = home;
-mkdirSync(join(home, "plugin-data/project-notes"), { recursive: true });
-writeFileSync(join(home, "plugin-data/project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
+mkdirSync(join(home, "plugin-data/project-tasks"), { recursive: true });
+writeFileSync(join(home, "plugin-data/project-tasks/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
 afterAll(() => rmSync(home, { recursive: true, force: true }));

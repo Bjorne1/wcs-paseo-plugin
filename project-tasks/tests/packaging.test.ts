@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { build } from "esbuild";
+import { PLUGIN_ID } from "../shared/plugin-id";
 
 // The registry installs exactly what is committed: a Git install runs the manifest build with production
 // dependencies only, so the CLI bundle must not need anything from devDependencies.
@@ -12,6 +13,7 @@ const packageOf = (input: string) => /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)
 describe("packaging", () => {
   it("installs production dependencies from the lockfile, then builds the CLI", async () => {
     const manifest = await json("paseo-plugin.json"), pkg = await json("package.json");
+    expect(manifest.id).toBe(PLUGIN_ID);
     expect(manifest.build).toEqual([["npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], ["npm", "run", "build"]]);
     expect(Object.keys(pkg.dependencies).sort()).toEqual(["esbuild", "zod"]);
     expect(pkg.scripts.build).toMatch(/^esbuild server\/cli\.ts --bundle .*--outfile=bin\/notes\.mjs/);
@@ -23,7 +25,7 @@ describe("packaging", () => {
     const languageInputs = allInputs.filter(input => /^(server\/locales\.ts|shared\/(i18n\.ts|text\.ts|locales\/))/.test(input));
     expect(languageInputs.sort()).toEqual(["server/locales.ts", "shared/i18n.ts", "shared/locales/en.json", "shared/locales/kit/en.json", "shared/locales/kit/zh-CN.json", "shared/locales/zh-CN.json", "shared/text.ts"]);
     const inputs = allInputs.filter(input => !languageInputs.includes(input));
-    expect(inputs.filter(input => packageOf(input) === null).sort()).toEqual(["server/cli.ts", "server/store.ts", "shared/schema.ts"]);
+    expect(inputs.filter(input => packageOf(input) === null).sort()).toEqual(["server/cli.ts", "server/store.ts", "shared/plugin-id.ts", "shared/schema.ts"]);
     expect([...new Set(inputs.map(packageOf).filter(Boolean))]).toEqual(["zod"]);
   });
 

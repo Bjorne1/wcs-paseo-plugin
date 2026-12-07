@@ -59,7 +59,7 @@ it("serves English by device, switches Chinese, validates user languages and res
       subscribe(listener: (state: any) => void) { observers.add(listener); return () => { observers.delete(listener); }; },
     }; },
   } as unknown as PluginServerContext;
-  let service = createLocaleService(server, { pluginId: "project-notes", builtins: BUILTIN_CATALOGS, home });
+  let service = createLocaleService(server, { pluginId: "project-tasks", builtins: BUILTIN_CATALOGS, home });
   stops.push(() => service.dispose());
   await service.ready;
   const catalog = async (device = "en-US") => {
@@ -72,7 +72,7 @@ it("serves English by device, switches Chinese, validates user languages and res
   expect((await catalog()).catalog.boot.screenTitle).toBe(en.boot.screenTitle);
   choose("zh-CN");
   expect((await catalog()).catalog.boot.screenTitle).toBe(zh.boot.screenTitle);
-  const folder = join(home, "plugin-data/project-notes/locales");
+  const folder = join(home, "plugin-data/project-tasks/locales");
   await mkdir(folder, { recursive: true });
   await writeFile(join(folder, "ko.json"), JSON.stringify({ $meta: { name: "한국어" }, boot: { screenTitle: "프로젝트 노트", name: "{invalid}" } }));
   const listed = await handlers.get("i18n.languages")!({ device: "en-US" });
@@ -85,9 +85,9 @@ it("serves English by device, switches Chinese, validates user languages and res
   expect(custom.language).toBe("ko");
   expect(custom.catalog.boot.screenTitle).toBe("프로젝트 노트");
   expect(custom.catalog.boot.name).toBe(en.boot.name);
-  await expect.poll(async () => JSON.parse(await readFile(join(home, "plugin-data/project-notes/i18n-state.json"), "utf8")).setting).toBe("ko");
+  await expect.poll(async () => JSON.parse(await readFile(join(home, "plugin-data/project-tasks/i18n-state.json"), "utf8")).setting).toBe("ko");
   service.dispose();
-  service = createLocaleService(server, { pluginId: "project-notes", builtins: BUILTIN_CATALOGS, home });
+  service = createLocaleService(server, { pluginId: "project-tasks", builtins: BUILTIN_CATALOGS, home });
   await service.ready;
   expect((await catalog()).catalog.boot.screenTitle).toBe("프로젝트 노트");
 });

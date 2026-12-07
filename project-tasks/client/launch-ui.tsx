@@ -1,4 +1,5 @@
 import { t } from "../shared/text";
+import { PLUGIN_ID } from "../shared/plugin-id";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/react-native";
@@ -82,7 +83,7 @@ const NO_RECORDS: LaunchRecord[] = [];
  */
 export function useLaunchLinks({ directory, hostId, enabled, open }: { directory: AgentDirectory | undefined; hostId: string; enabled: boolean; open?: (agentId: string) => void }): LaunchLinks | undefined {
   const load = useRpc(launchesRpc), queryClient = useQueryClient(), foreground = useForeground();
-  const queryKey = useMemo(() => ["project-notes", "launches", hostId], [hostId]);
+  const queryKey = useMemo(() => [PLUGIN_ID, "launches", hostId], [hostId]);
   const active = !!directory && enabled && foreground;
   const query = useQuery({
     queryKey, enabled: active, retry: false, staleTime: 10_000, refetchOnWindowFocus: false,
@@ -173,7 +174,7 @@ export function LaunchChip({ theme, links, itemId }: { theme: PluginTheme; links
 export function LaunchHistory({ theme, links, itemId, hostId }: { theme: PluginTheme; links: LaunchLinks; itemId: string; hostId: string }) {
   const load = useRpc(launchesRpc), foreground = useForeground();
   const query = useQuery({
-    queryKey: ["project-notes", "launches", hostId, "item", itemId], queryFn: () => load({ itemId }), enabled: foreground, retry: false, staleTime: 5_000, refetchOnWindowFocus: false,
+    queryKey: [PLUGIN_ID, "launches", hostId, "item", itemId], queryFn: () => load({ itemId }), enabled: foreground, retry: false, staleTime: 5_000, refetchOnWindowFocus: false,
     refetchInterval: current => { const data = current.state.data; return foreground && data && !data.unchanged && data.records.some(launchPending) ? 4_000 : false; },
   });
   const data = query.data && !query.data.unchanged ? query.data : undefined;

@@ -1,5 +1,6 @@
 import { currentLanguage } from "../shared/i18n";
 import { t } from "../shared/text";
+import { PLUGIN_ID } from "../shared/plugin-id";
 import { usePaseo, useRpc, type PluginButtonContentProps, type PluginScreenProps, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery } from "@tanstack/react-query";
@@ -228,7 +229,7 @@ export function PromptPopover(props: PluginButtonContentProps & { quick?: Pick<Q
  */
 function QuickFill(props: PluginSurfaceProps & { quick: Pick<QuickEntry, "projectId" | "itemId">; agentId?: string; onClose?: () => void; presentation: "screen" | "popover" }) {
   const { theme, host, quick, presentation } = props, load = useRpc(quickNoteRpc), height = usePopoverHeight(props.layout.compact);
-  const note = useQuery({ queryKey: ["project-notes", "quick-note", host.id, currentLanguage(), quick.projectId, quick.itemId], queryFn: () => load({ projectId: quick.projectId, itemId: quick.itemId }), staleTime: 0, refetchOnWindowFocus: false, retry: false });
+  const note = useQuery({ queryKey: [PLUGIN_ID, "quick-note", host.id, currentLanguage(), quick.projectId, quick.itemId], queryFn: () => load({ projectId: quick.projectId, itemId: quick.itemId }), staleTime: 0, refetchOnWindowFocus: false, retry: false });
   if (note.data) return <PromptPicker key={note.data.id} {...props} initialNote={note.data} />;
   return <View style={[{ width: "100%", alignItems: "center", justifyContent: "center", gap: space.sm, padding: space.lg, backgroundColor: theme.colors.surface0 },
     presentation === "popover" ? { maxWidth: 640, height, flexShrink: 0 } : { flexGrow: 1, flexShrink: 1 }]}>

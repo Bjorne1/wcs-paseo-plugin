@@ -1,4 +1,5 @@
 import { Platform } from "react-native";
+import { PLUGIN_ID } from "../shared/plugin-id";
 
 // Paseo 0.11 has no draft API. Keep the private DOM convention isolated and fail back to copying.
 type ComposerInput = {
@@ -40,7 +41,7 @@ export function findComposerDraft(): ComposerDraft | null {
   };
 }
 
-const taskDragType = "application/x-project-notes-task";
+const taskDragType = `application/x-${PLUGIN_ID}-task`;
 type TaskDragEvent = {
   preventDefault(): void;
   relatedTarget: unknown;

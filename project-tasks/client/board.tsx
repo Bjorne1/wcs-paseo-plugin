@@ -1,4 +1,5 @@
 import { t } from "../shared/text";
+import { PLUGIN_ID } from "../shared/plugin-id";
 import { currentLanguage, joinList } from "../shared/i18n";
 import { useRpc, useSettings, useWorkspace, type PluginScreenProps, type PluginSurfaceProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { FlatList, Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
@@ -71,7 +72,7 @@ function NotesApp(props: HostProps & { defaultProjectId?: string }) {
   const loadDashboard = useRpc(readDashboardRpc);
   const queryClient = useQueryClient();
   const language = currentLanguage();
-  const queryKey = useMemo(() => ["project-notes", "dashboard", host.id, language], [host.id, language]);
+  const queryKey = useMemo(() => [PLUGIN_ID, "dashboard", host.id, language], [host.id, language]);
   const [width, setWidth] = useState(0);
   // A retained-but-inactive tab or collapsed sidebar lays this view out at zero size.
   const [collapsed, setCollapsed] = useState(false);

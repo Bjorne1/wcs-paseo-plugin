@@ -95,7 +95,7 @@ describe("composer contributions", () => {
     expect(context.openPanel).not.toHaveBeenCalled();
     expect(toast).toHaveBeenCalledWith("已记到随手记");
     await h.slashes.find(command => command.name === "notes").onSubmit({ ...context, args: "  " });
-    expect(context.openPanel).toHaveBeenCalledWith("project-notes");
+    expect(context.openPanel).toHaveBeenCalledWith("project-tasks");
     removeNotice(); stop();
   });
   const services = (h: ReturnType<typeof host>) => ({ directory: createAgentDirectory(h.client.paseo as never), quick: createQuickStore(h.client as never) });

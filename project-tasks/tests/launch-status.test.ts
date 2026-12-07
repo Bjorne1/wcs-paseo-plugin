@@ -13,7 +13,7 @@ import type { LaunchRecord } from "../shared/launch";
 // plugin's launch records, so archived or deleted agents read as ended instead of failing.
 
 const itemId = "00000000-0000-4000-8000-000000000001";
-const raw = (patch: Record<string, unknown> = {}) => ({ id: "agent-1", workspaceId: "ws-1", provider: "example", status: "idle", pendingPermissions: [], labels: { "project-notes.item-id": itemId, "project-notes.launch-id": "launch-0001" }, createdAt: "2026-10-15T08:00:00.000Z", updatedAt: "2026-10-15T08:05:00.000Z", lastUserMessageAt: null, ...patch });
+const raw = (patch: Record<string, unknown> = {}) => ({ id: "agent-1", workspaceId: "ws-1", provider: "example", status: "idle", pendingPermissions: [], labels: { "project-tasks.item-id": itemId, "project-tasks.launch-id": "launch-0001" }, createdAt: "2026-10-15T08:00:00.000Z", updatedAt: "2026-10-15T08:05:00.000Z", lastUserMessageAt: null, ...patch });
 const lite = (patch: Record<string, unknown> = {}) => liteAgent(raw(patch) as never)!;
 /** A directory as the board reads it. */
 function directory(agents: AgentLite[], ready = true) {
@@ -37,14 +37,14 @@ describe("agent states on a card", () => {
   });
 
   it("keeps only what it needs of a snapshot, and drops archived agents", () => {
-    expect(lite({ status: "running", pendingPermissions: [{ id: "b" }, { id: "a" }], activeTurn: { turnId: "t-1", startedAt: "2026-10-15T08:01:00.000Z" }, labels: { "project-notes.item-id": itemId, "paseo.parent-agent-id": "parent-1" } }))
+    expect(lite({ status: "running", pendingPermissions: [{ id: "b" }, { id: "a" }], activeTurn: { turnId: "t-1", startedAt: "2026-10-15T08:01:00.000Z" }, labels: { "project-tasks.item-id": itemId, "paseo.parent-agent-id": "parent-1" } }))
       .toMatchObject({ pending: ["a", "b"], turn: "t-1@2026-10-15T08:01:00.000Z", itemId, parentId: "parent-1", launchId: null });
     expect(liteAgent(raw({ archivedAt: "2026-10-15T09:00:00.000Z" }) as never)).toBeNull();
   });
 
   it("shows live agents, sub-agents and the latest activity; the most urgent launch leads", () => {
     const agents = [lite({ status: "idle", requiresAttention: true, attentionReason: "finished" }),
-      lite({ id: "agent-2", status: "running", updatedAt: "2026-10-15T09:00:00.000Z", labels: { "project-notes.item-id": itemId, "project-notes.launch-id": "launch-0002" } }),
+      lite({ id: "agent-2", status: "running", updatedAt: "2026-10-15T09:00:00.000Z", labels: { "project-tasks.item-id": itemId, "project-tasks.launch-id": "launch-0002" } }),
       lite({ id: "child-1", status: "running", labels: { "paseo.parent-agent-id": "agent-2" } }),
       lite({ id: "child-2", status: "idle", labels: { "paseo.parent-agent-id": "agent-2" } })];
     const entries = launchEntries(directory(agents), itemId, [record()]);
@@ -137,9 +137,9 @@ describe("launch records on the server", () => {
   it("leaves records written before 0.12 out of the board, and finds them for a note through its agents' labels", async () => {
     await journal("launch-0008", { itemId: undefined, sourceProjectId: undefined, createdAt: undefined });
     expect((await service.records()).records).toEqual([]);
-    const list = vi.fn(async () => ({ entries: [{ agent: { id: "agent-old", provider: "example", status: "idle", workspaceId: "ws-8", title: "旧任务", archivedAt: "2026-10-01T00:00:00.000Z", createdAt: "2026-09-30T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z", labels: { "project-notes.item-id": itemId, "project-notes.launch-id": "launch-0008" } } }] }));
+    const list = vi.fn(async () => ({ entries: [{ agent: { id: "agent-old", provider: "example", status: "idle", workspaceId: "ws-8", title: "旧任务", archivedAt: "2026-10-01T00:00:00.000Z", createdAt: "2026-09-30T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z", labels: { "project-tasks.item-id": itemId, "project-tasks.launch-id": "launch-0008" } } }] }));
     const result = await service.records({ itemId, paseo: { agents: { list } } as unknown as Paseo });
-    expect(list).toHaveBeenCalledWith(expect.objectContaining({ filter: { labels: { "project-notes.item-id": itemId }, includeArchived: true } }));
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ filter: { labels: { "project-tasks.item-id": itemId }, includeArchived: true } }));
     expect(result.records.map(entry => entry.launchId)).toEqual(["launch-0008"]);
     expect(result.agents).toMatchObject([{ agentId: "agent-old", launchId: "launch-0008", archivedAt: "2026-10-01T00:00:00.000Z" }]);
   });

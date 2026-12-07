@@ -1,4 +1,5 @@
 import { createLocaleService } from "./server/i18n-server";
+import { PLUGIN_ID } from "./shared/plugin-id";
 import { BUILTIN_CATALOGS } from "./server/locales";
 import { registerClientChunks } from "./server/ui-chunk";
 import { join } from "node:path";
@@ -20,7 +21,7 @@ import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
 
 export default function contribute(server: PluginServerContext) {
-  const locales = createLocaleService(server, { pluginId: "project-notes", builtins: BUILTIN_CATALOGS });
+  const locales = createLocaleService(server, { pluginId: PLUGIN_ID, builtins: BUILTIN_CATALOGS });
   const store = new BoardStore();
   const projects = new ProjectDirectory();
   const dashboard = new DashboardService(store, projects);
@@ -30,7 +31,7 @@ export default function contribute(server: PluginServerContext) {
   // the boards, kept across reloads. It plans a send now again from the daemon's provider config. After a reload it has
   // no daemon API until a call brings one, so every handler hands it over and delivery resumes with the next board or
   // picker read.
-  const deferred = new DeferredSend({ file: join(daemonHome(), "plugin-data", "project-notes", "deferred-send.json"), capabilities: readSendCapabilities });
+  const deferred = new DeferredSend({ file: join(daemonHome(), "plugin-data", PLUGIN_ID, "deferred-send.json"), capabilities: readSendCapabilities });
   // Paseo 0.16 overloads `handle` (RPCs and subscriptions); this wrapper only ever registers RPCs, typed as the RPC overload.
   type Handle = PluginServerContext["handle"];
   const handle = ((contract: Parameters<Handle>[0], handler: Parameters<Handle>[1]) => server.handle(contract, (input, context) => { deferred.use(context?.paseo); return handler(input, context); })) as Handle;

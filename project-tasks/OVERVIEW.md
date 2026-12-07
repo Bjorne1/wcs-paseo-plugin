@@ -8,7 +8,7 @@ Requires Paseo 0.11.1 or later on both daemon and app. No accounts or tokens are
 
 ## Languages
 
-English and Simplified Chinese are built in. The device language is used unless Settings → Plugins → Project Notes → Language picks one; the CLI follows the same choice and English stands in for a missing translation. A translated copy of the bundled template in `~/.paseo/plugin-data/project-notes/locales/` adds a language. Notes keep the language they were written in.
+English and Simplified Chinese are built in. The device language is used unless Settings → Plugins → Project Tasks → Language picks one; the CLI follows the same choice and English stands in for a missing translation. A translated copy of the bundled template in `~/.paseo/plugin-data/project-tasks/locales/` adds a language. Notes keep the language they were written in.
 
 ## Using notes and prompts
 
@@ -35,7 +35,7 @@ The workspace keeps your title, and a worktree uses `notes/<id>`; no automatic n
 
 ## Data and command line
 
-Notes are unencrypted JSON under `$PASEO_HOME/plugin-data/project-notes/boards/`, with separate snapshots in `boards/history/` and launch stages in `launches/`. The default home is `~/.paseo`. Launch records contain resource IDs, the note ID, a hash of the launch input and provider or daemon errors (500 characters), not task text. The one-tap list sits in `plugin-settings/project-notes/quick-prompts.json` with note IDs, projects and title copies. Atomic writes and shared locks protect plugin and CLI updates. Language state and translation templates sit beside them. Uninstalling leaves data in place.
+Notes are unencrypted JSON under `$PASEO_HOME/plugin-data/project-tasks/boards/`, with separate snapshots in `boards/history/` and launch stages in `launches/`. The default home is `~/.paseo`. Launch records contain resource IDs, the note ID, a hash of the launch input and provider or daemon errors (500 characters), not task text. The one-tap list sits in `plugin-settings/project-tasks/quick-prompts.json` with note IDs, projects and title copies. Atomic writes and shared locks protect plugin and CLI updates. Language state and translation templates sit beside them. Uninstalling leaves data in place.
 
 Title, body and type edits retain ten recent snapshots; status changes do not. Older inline history migrates without loss. Boards are written as version 2, so **after upgrading you cannot directly roll back to 0.9.0.** Back up and restore the whole data directory together; missing snapshots are reported, and note details can discard their references after confirmation.
 

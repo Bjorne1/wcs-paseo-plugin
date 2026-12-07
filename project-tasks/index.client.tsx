@@ -2,6 +2,7 @@ import { createClientI18n, useI18n } from "./client/i18n-client";
 import { boot as bootEn } from "./shared/locales/en.json";
 import { boot as bootZh } from "./shared/locales/zh-CN.json";
 import { t } from "./shared/text";
+import { PLUGIN_ID } from "./shared/plugin-id";
 import type { PluginClientContext, PluginCommandCapabilities, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { Platform } from "react-native";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
@@ -26,7 +27,7 @@ function openNotes(host: PluginCommandCapabilities) {
 }
 export default function contribute(client: PluginClientContext) {
   // Only views opened later need the full catalog; the resident stub draws boot text.
-  const i18n = createClientI18n(client, { pluginId: "project-notes", boot: { "zh-CN": { boot: bootZh }, en: { boot: bootEn } }, load: "lazy" });
+  const i18n = createClientI18n(client, { pluginId: PLUGIN_ID, boot: { "zh-CN": { boot: bootZh }, en: { boot: bootEn } }, load: "lazy" });
   const lazy = lazySurfaces(client, { rpc: getClientChunk, manifest: UI_CHUNK, label: () => t("boot.name"), text: i18n });
   // The one-tap send and the /notes capture: a small chunk fetched with the first use, in the stub's boot text (it
   // does not wait for the full catalog, which only the views need).
@@ -37,7 +38,7 @@ export default function contribute(client: PluginClientContext) {
   // status, the quick prompt manager), which get them as a prop.
   const services = { directory: createAgentDirectory(client.paseo), quick: createQuickStore(client) };
   const withServices = (Lazy: ComponentType<any>) => function NotesView(props: object) { return createElement(Lazy, { ...props, services }); };
-  const NotesSurface = withServices(lazy("notes")), PromptScreen = lazy("prompts"), NotesWorkspacePanel = withServices(lazy("project-notes"));
+  const NotesSurface = withServices(lazy("notes")), PromptScreen = lazy("prompts"), NotesWorkspacePanel = withServices(lazy(PLUGIN_ID));
   const removers: (() => void)[] = [];
   const own = (remove: () => void) => { removers.push(remove); };
   if (typeof client.addScreen === "function") {
@@ -51,11 +52,11 @@ export default function contribute(client: PluginClientContext) {
   else own(client.addSidebarItem({ id: "notes", title: t("boot.screenTitle"), icon: "NotebookPen", surface: "notes" }));
   // The Explorer only on web: Paseo 0.13 phones host Explorer tabs too, but a closed Explorer stays mounted there, so the board
   // would keep polling out of sight.
-  own(client.addWorkspacePanel({ id: "project-notes", title: t("boot.name"), icon: "NotebookPen", context: "workspace", locations: Platform.OS === "web" ? ["workspace", "explorer"] : ["workspace"], Component: NotesWorkspacePanel }));
+  own(client.addWorkspacePanel({ id: PLUGIN_ID, title: t("boot.name"), icon: "NotebookPen", context: "workspace", locations: Platform.OS === "web" ? ["workspace", "explorer"] : ["workspace"], Component: NotesWorkspacePanel }));
   own(i18n.localized(() => client.addCommandCenterItem({ id: "open-notes", title: t("boot.openNotes"), icon: "NotebookPen", context: "global", keywords: ["notes", "tasks", "prompts", "ideas", t("boot.keywordBrand"), t("boot.keywordNotes")], onSelect: openNotes })));
-  own(i18n.localized(() => client.addCommandCenterItem({ id: "open-project-notes", title: t("boot.openProjects"), icon: "NotebookPen", context: "workspace", keywords: ["notes", t("boot.keywordProjects"), t("boot.keywordTasks")], onSelect({ openPanel }) { openPanel("project-notes"); } })));
+  own(i18n.localized(() => client.addCommandCenterItem({ id: `open-${PLUGIN_ID}`, title: t("boot.openProjects"), icon: "NotebookPen", context: "workspace", keywords: ["notes", t("boot.keywordProjects"), t("boot.keywordTasks")], onSelect({ openPanel }) { openPanel(PLUGIN_ID); } })));
   own(i18n.localized(() => client.addSlashCommand({ name: "notes", description: t("boot.notesDescription"), argumentHint: t("boot.notesArgument"), context: "workspace", async onSubmit(context) {
-    if (!context.args.trim()) { context.openPanel("project-notes"); return; }
+    if (!context.args.trim()) { context.openPanel(PLUGIN_ID); return; }
     await (await actions()).captureNote(context.args);
     showComposerNotice(context.paseo, t("boot.noteSaved"));
   } })));

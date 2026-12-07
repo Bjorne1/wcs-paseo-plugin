@@ -210,6 +210,6 @@ describe("paseoHome", () => {
     expect(paseoHome({ PASEO_HOME: "~" })).toBe(homedir());
     expect(paseoHome({ PASEO_HOME: "~/paseo-test" })).toBe(join(homedir(), "paseo-test"));
     expect(paseoHome({ PASEO_HOME: "relative/home" })).toBe(resolve("relative/home"));
-    expect(defaultStorageRoot({ PASEO_HOME: "/srv/paseo" })).toBe("/srv/paseo/plugin-data/project-notes/boards");
+    expect(defaultStorageRoot({ PASEO_HOME: "/srv/paseo" })).toBe("/srv/paseo/plugin-data/project-tasks/boards");
   });
 });

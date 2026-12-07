@@ -6,6 +6,7 @@ import { Pressable, Text, View } from "react-native";
 import { launchAgentOptionsRpc, type LaunchProvider } from "../shared/launch";
 import { taskLaunchSettings, type AgentDefaults } from "../shared/task-settings";
 import { t } from "../shared/text";
+import { PLUGIN_ID } from "../shared/plugin-id";
 import { currentLanguage } from "../shared/i18n";
 import { Banner, Button, Skeleton, Spacer, fontSize, space } from "./kit";
 import { AgentConfigFields, agentSelection, providerDefaults } from "./launch";
@@ -18,7 +19,7 @@ export function TaskLaunchSettings({ theme, host }: PluginSurfaceProps) {
   const settings = useSettings(taskLaunchSettings);
   const load = useRpc(launchAgentOptionsRpc);
   const catalog = useQuery({
-    queryKey: ["project-notes", "launch-agent-options", host.id, currentLanguage()],
+    queryKey: [PLUGIN_ID, "launch-agent-options", host.id, currentLanguage()],
     queryFn: () => load({}), retry: false, refetchOnWindowFocus: false,
   });
   if (settings.status === "loading") return <Skeleton theme={theme} rows={3} />;
