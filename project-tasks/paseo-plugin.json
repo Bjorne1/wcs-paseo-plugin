@@ -1,0 +1,36 @@
+{
+  "id": "project-notes",
+  "name": "Project Tasks",
+  "description": "Tasks, prompts and ideas per project, with one-tap prompt pills, a launcher that shows each started agent on its task, and an agent CLI. English and Simplified Chinese plus user-defined languages.",
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/screenshot-board.png",
+    "assets/screenshot-launch.png",
+    "assets/screenshot-prompts.png",
+    "assets/screenshot-phone.png"
+  ],
+  "requirements": {
+    "paseo": ">=0.11.1"
+  },
+  "build": [
+    [
+      "npm",
+      "ci",
+      "--omit=dev",
+      "--ignore-scripts",
+      "--no-audit",
+      "--no-fund"
+    ],
+    [
+      "npm",
+      "run",
+      "build"
+    ]
+  ],
+  "translations": {
+    "zh-CN": {
+      "name": "任务看板",
+      "description": "按项目记录任务、提示词和想法：一键发送的提示词胶囊，从任务启动 Agent 并在任务卡上显示它的状态，另附给 Agent 用的命令行工具。支持英文、简体中文和用户自定义语言。"
+    }
+  }
+}
