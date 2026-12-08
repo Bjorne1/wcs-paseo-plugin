@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
@@ -119,6 +119,22 @@ describe("launch records on the server", () => {
     expect((await service.records()).revision).toBe(first.revision);
     await journal("launch-0001", { stage: "uncertain", error: "x" });
     expect((await service.records()).revision).not.toBe(first.revision);
+  });
+
+  it("invalidates cached records after an in-place edit with restored mtime and after removal", async () => {
+    const launchId = "launch-0010";
+    const file = join(root, `${launchId}.json`);
+    await journal(launchId, { error: "one" });
+    await utimes(file, 1_700_000_000, 1_700_000_000);
+    const first = await service.records();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    await journal(launchId, { error: "two" });
+    await utimes(file, 1_700_000_000, 1_700_000_000);
+    const changed = await service.records();
+    expect(changed.revision).not.toBe(first.revision);
+    expect(changed.records[0]?.error).toBe("two");
+    await rm(file);
+    expect((await service.records()).records).toEqual([]);
   });
 
   it("reports a launch this process no longer runs as uncertain, and leaves out what is not a launch record", async () => {

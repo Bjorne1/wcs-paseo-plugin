@@ -35,12 +35,12 @@ export interface SkippedBoard extends UnavailableBoard { file: string }
 export interface BoardEntries { entries: BoardEntry[]; unavailable: SkippedBoard[] }
 export interface StoreOptions { waitMs?: number; staleMs?: number; maxFileBytes?: number; maxTotalBytes?: number }
 type CachedBoard = BoardEntry & { key: string };
-/** Writers replace boards by rename, so a new inode, size, mtime or ctime means the parsed copy is stale. */
-function statKey(s: BigIntStats) { return `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`; }
+/** A new inode, size, mtime or ctime invalidates a parsed file. */
+export function statKey(s: BigIntStats) { return `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`; }
 function missing(e: unknown) { return (e as NodeJS.ErrnoException).code === "ENOENT"; }
 /** A board file over the per-board limit. The overview leaves it out; reading or writing that board alone fails. */
 class BoardTooLarge extends Error { constructor(message: string, readonly bytes: number) { super(message); } }
-async function mapLimit<T, R>(values: readonly T[], limit: number, fn: (value: T) => Promise<R>): Promise<R[]> {
+export async function mapLimit<T, R>(values: readonly T[], limit: number, fn: (value: T) => Promise<R>): Promise<R[]> {
   const results: R[] = new Array(values.length); let next = 0;
   const worker = async () => { while (next < values.length) { const index = next++; results[index] = await fn(values[index]!); } };
   await Promise.all(Array.from({ length: Math.min(limit, values.length) }, worker));
@@ -184,11 +184,13 @@ export class BoardStore {
     return doc.version === 1 || doc.items.some(item => item.history !== undefined || item.historyKeys === undefined || item.historyCount === undefined);
   }
   private async hasMissingReferences(doc: BoardDocument) {
-    const empty = doc.items.filter(item => item.historyKeys?.length === 0);
-    if (!empty.length) return false;
-    const files = new Set(await readdir(path.join(this.root, "history")).catch(error => { if (missing(error)) return []; throw error; }));
-    for (const item of empty) {
-      if (files.has(path.basename(this.historyFile(doc.projectId, item.id))) && (await this.historyData(doc.projectId, item.id)).committedKeys?.length) return true;
+    if (!doc.items.some(item => item.historyKeys?.length === 0)) return false;
+    const names = await readdir(path.join(this.root, "history")).catch(error => { if (missing(error)) return []; throw error; });
+    const prefix = `${this.boardFile(doc.projectId).slice(0, -5)}.`;
+    const ids = new Set(names.filter(name => name.startsWith(prefix) && name.endsWith(".json")).map(name => name.slice(prefix.length, -5)));
+    if (!ids.size) return false;
+    for (const item of doc.items) {
+      if (item.historyKeys?.length === 0 && ids.has(item.id) && (await this.historyData(doc.projectId, item.id)).committedKeys?.length) return true;
     }
     return false;
   }

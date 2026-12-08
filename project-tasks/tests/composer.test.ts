@@ -112,4 +112,19 @@ describe("composer library", () => {
     expect(found.truncated).toBe(true);
     expect(found.items[0]!.title).toBe("提示词 0");
   });
+  it("rebuilds ranked searches after a project rename or another writer changes a board", async () => {
+    const prompt = await store.write({ projectId: "p1", requestId: "ranked-prompt", operation: { type: "create", fields } });
+    const pinned = await store.write({ projectId: "p2", requestId: "ranked-idea", operation: { type: "create", fields: { ...fields, kind: "idea", pinned: true } } });
+    expect((await library.search(paseo, "项目", false)).items.map(item => item.id)).toEqual([pinned.itemId, prompt.itemId]);
+    expect((await library.search(paseo, "项目", true)).items.map(item => item.id)).toEqual([prompt.itemId]);
+    expect((await library.search(paseo, "示例", true)).items).toHaveLength(1);
+
+    const renamed = { projects: { ...paseo.projects, list: async () => ({ projects: [{ projectId: "p1", projectDisplayName: "新名字", projectRootPath: "/example/project", projectKind: "git" }] }) } } as unknown as PaseoApi;
+    projects.invalidate();
+    expect((await library.search(renamed, "示例", true)).items).toEqual([]);
+    expect((await library.search(renamed, "新名字", true)).items[0]?.projectName).toBe("新名字");
+
+    await new BoardStore(directory).write({ projectId: "p2", requestId: "ranked-promote", operation: { type: "update", id: pinned.itemId, expectedRevision: 1, fields: { kind: "prompt" } } });
+    expect((await library.search(renamed, "项目", true)).items.map(item => item.id)).toEqual([pinned.itemId, prompt.itemId]);
+  });
 });

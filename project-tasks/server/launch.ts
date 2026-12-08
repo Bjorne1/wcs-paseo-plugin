@@ -10,7 +10,7 @@ import { launchInputSchema, launchReceiptSchema, type LaunchAgent, type LaunchIn
 import type { LaunchedTask, LaunchTaskLink } from "../shared/launch-task";
 import { noteDisplayTitle } from "../shared/schema";
 import { ProjectDirectory, withTimeout, type PaseoProject } from "./dashboard";
-import { BoardStore, defaultStorageRoot, syncDirectory } from "./store";
+import { BoardStore, defaultStorageRoot, mapLimit, statKey, syncDirectory } from "./store";
 
 type Paseo = PluginHandlerContext["paseo"];
 type ListProjects = () => Promise<PaseoProject[]>;
@@ -73,6 +73,7 @@ const launchSuffix = (id: string) => createHash("sha256").update(id).digest("hex
 const MAX_JOURNAL_BYTES = 64 * 1024;
 /** The board-wide list carries at most this many records, newest first. */
 const MAX_LISTED_RECORDS = 500;
+const JOURNAL_READ_CONCURRENCY = 16;
 const JOURNAL_FILE = /^[a-zA-Z0-9_-]{8,100}\.json$/;
 const PENDING_STAGES = new Set<LaunchReceipt["stage"]>(["prepared", "creating_workspace", "workspace_ready", "creating_agent", "agent_ready", "sending"]);
 const terminal = (stage: LaunchReceipt["stage"]) => stage === "started" || stage === "rejected" || stage === "uncertain";
@@ -130,14 +131,16 @@ export class LaunchService {
   async options(paseo: Paseo, input: LaunchOptionsInput) {
     const projects = await this.projects.list(paseo);
     const projectId = input.projectId;
-    const [workspaces, previous] = await Promise.all([
-      input.existingWorkspace && projectId && projects.some(project => project.projectId === projectId)
-        ? listActiveWorkspaces(paseo, projectId) : [],
+    const listWorkspaces = input.existingWorkspace && projectId && projects.some(project => project.projectId === projectId)
+      ? listActiveWorkspaces(paseo, projectId) : Promise.resolve([]);
+    const [options, previous] = await Promise.all([
+      listWorkspaces.then(async workspaces => {
+        const selected = workspaces.find(workspace => workspace.id === input.workspaceId);
+        return { ...await loadLaunchOptions(paseo, projectId, async () => projects, selected?.path), workspaces };
+      }),
       this.previousWorkspace(projectId),
     ]);
-    const selected = workspaces.find(workspace => workspace.id === input.workspaceId);
-    const options = await loadLaunchOptions(paseo, projectId, async () => projects, selected?.path);
-    return { ...options, workspaces, previous };
+    return { ...options, previous };
   }
 
   private file(id: string) {
@@ -373,11 +376,14 @@ export class LaunchService {
    * whose records predate the note id. Never reads a timeline, so it wakes no unloaded agent.
    */
   async records(options: { itemId?: string; paseo?: Paseo } = {}): Promise<{ revision: string; records: LaunchRecord[]; agents?: LaunchAgent[] }> {
+    const [scanned, agents] = await Promise.all([
+      this.scanRecords(),
+      options.itemId && options.paseo ? this.itemAgents(options.paseo, options.itemId) : [],
+    ]);
     // A launch this process no longer runs (a reload or crash cut it short) is uncertain, as status() would report it.
-    const records = (await this.scanRecords()).map(({ record }) => PENDING_STAGES.has(record.stage) && !this.active.has(record.launchId) && !this.accepting.has(record.launchId) ? { ...record, stage: "uncertain" as const } : record);
+    const records = scanned.map(({ record }) => PENDING_STAGES.has(record.stage) && !this.active.has(record.launchId) && !this.accepting.has(record.launchId) ? { ...record, stage: "uncertain" as const } : record);
     const revision = createHash("sha256").update(JSON.stringify(records)).digest("hex").slice(0, 16);
     if (!options.itemId) return { revision, records: records.filter(record => record.itemId !== null).slice(0, MAX_LISTED_RECORDS) };
-    const agents = options.paseo ? await this.itemAgents(options.paseo, options.itemId) : [];
     const launched = new Set(agents.flatMap(agent => agent.launchId ? [agent.launchId] : []));
     return { revision, records: records.filter(record => record.itemId === options.itemId || (record.itemId === null && launched.has(record.launchId))), agents };
   }
@@ -394,26 +400,28 @@ export class LaunchService {
     let names: string[];
     try { names = (await readdir(this.root)).filter(name => JOURNAL_FILE.test(name)); }
     catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") names = []; else throw e; }
-    const seen = new Set(names), records: ScannedLaunch[] = [];
-    for (const name of [...this.scanned.keys()]) if (!seen.has(name)) this.scanned.delete(name);
-    for (const name of names) {
-      const record = await this.scanOne(name);
-      if (record) records.push(record);
-    }
-    return records.sort((a, b) => b.record.at.localeCompare(a.record.at) || a.record.launchId.localeCompare(b.record.launchId));
+    const seen = new Set(names);
+    for (const name of this.scanned.keys()) if (!seen.has(name)) this.scanned.delete(name);
+    const records = await mapLimit(names, JOURNAL_READ_CONCURRENCY, name => this.scanOne(name));
+    return records.filter((record): record is ScannedLaunch => record !== null)
+      .sort((a, b) => b.record.at.localeCompare(a.record.at) || a.record.launchId.localeCompare(b.record.launchId));
   }
   private async scanOne(name: string): Promise<ScannedLaunch | null> {
     const file = path.join(this.root, name);
     let handle;
     try {
-      if (process.platform === "win32" && (await lstat(file)).isSymbolicLink()) { this.scanned.delete(name); return null; }
-      handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+      const info = await lstat(file, { bigint: true });
+      if (!info.isFile() || info.size > MAX_JOURNAL_BYTES) { this.scanned.delete(name); return null; }
+      const cached = this.scanned.get(name);
+      if (cached?.key === statKey(info)) return cached.launch;
+      handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     }
     catch { this.scanned.delete(name); return null; }
     try {
-      const info = await handle.stat();
+      // A concurrent writer can replace the journal between the path check and the open.
+      const info = await handle.stat({ bigint: true });
       if (!info.isFile() || info.size > MAX_JOURNAL_BYTES) { this.scanned.delete(name); return null; }
-      const key = `${info.ino}:${info.size}:${info.mtimeMs}`, cached = this.scanned.get(name);
+      const key = statKey(info), cached = this.scanned.get(name);
       if (cached?.key === key) return cached.launch;
       let launch: ScannedLaunch | null = null;
       try {

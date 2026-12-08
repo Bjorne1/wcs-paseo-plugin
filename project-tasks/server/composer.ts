@@ -1,32 +1,74 @@
 import { t } from "../shared/text";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import type { BoardStore } from "./store";
+import type { BoardEntry, BoardStore } from "./store";
 import { boardProjects, type ProjectDirectory } from "./dashboard";
 import { noteContext, templateVariables, type ComposerNote } from "../shared/composer";
+import type { BoardItem } from "../shared/schema";
 
 const LIMIT = 40;
-/** The store caches JSON; normalized search text is rebuilt only for boards whose content token changed. */
+type SearchEntry = { item: BoardItem; projectName: string; text?: string };
+type BoardIndex = { name: string; notes: SearchEntry[] };
+type RankedNotes = { notes: SearchEntry[]; texts: (string | undefined)[] };
+type Ranking = { boards: BoardIndex[]; all?: RankedNotes; prompts?: RankedNotes };
+const utcTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const newestFirst = (a: string, b: string) => a < b ? 1 : a > b ? -1 : 0;
+
+/** Rank notes once per board change and normalize each body only when a search reaches it. */
 export class ComposerLibrary {
-  private indexes = new Map<string, { token: string; items: { item: ComposerNote; search: string }[]; name: string }>();
+  private indexes = new WeakMap<BoardEntry, BoardIndex>();
+  private ranking?: Ranking;
   constructor(private readonly store: BoardStore, private readonly projects: ProjectDirectory) {}
+
+  private rank(entries: readonly BoardEntry[], names: ReadonlyMap<string, string>, promptsOnly: boolean): RankedNotes {
+    const boards = entries.map(entry => {
+      const name = names.get(entry.snapshot.projectId) ?? t("serverComposer.historicalProject");
+      const cached = this.indexes.get(entry);
+      if (cached?.name === name) return cached;
+      const notes = entry.snapshot.items.filter(item => !item.deletedAt).map(item => ({ item, projectName: name }));
+      const index = { name, notes };
+      this.indexes.set(entry, index);
+      return index;
+    });
+    const previous = this.ranking;
+    const ranking: Ranking = previous && previous.boards.length === boards.length && boards.every((board, index) => board === previous.boards[index])
+      ? previous : (this.ranking = { boards });
+    const key = promptsOnly ? "prompts" : "all";
+    const cached = ranking[key];
+    if (cached) return cached;
+    const notes: SearchEntry[] = [];
+    for (const board of boards) {
+      for (const note of board.notes) if (!promptsOnly || note.item.kind === "prompt") notes.push(note);
+    }
+    // The store writes fixed-width ISO timestamps. Older documents may carry other strings.
+    const compareDates = notes.every(({ item }) => utcTimestamp.test(item.updatedAt))
+      ? newestFirst : (a: string, b: string) => b.localeCompare(a);
+    notes.sort(({ item: a }, { item: b }) =>
+      Number(b.pinned) - Number(a.pinned) || compareDates(a.updatedAt, b.updatedAt) || a.id.localeCompare(b.id));
+    // Keep the text in rank order as well so a selective query can scan it without dereferencing each note.
+    return ranking[key] = { notes, texts: new Array(notes.length) };
+  }
+
   async search(paseo: PluginHandlerContext["paseo"], query: string, promptsOnly: boolean) {
     const [{ entries, unavailable }, projects] = await Promise.all([this.store.readEntries(), this.projects.list(paseo)]);
     const names = new Map(boardProjects(projects).map(project => [project.id, project.name]));
-    const live = new Set(entries.map(entry => entry.snapshot.projectId));
-    for (const id of this.indexes.keys()) if (!live.has(id)) this.indexes.delete(id);
+    const { notes, texts } = this.rank(entries, names, promptsOnly);
     const needle = query.trim().toLocaleLowerCase();
-    const found: ComposerNote[] = [];
-    for (const entry of entries) {
-      const id = entry.snapshot.projectId, name = names.get(id) ?? t("serverComposer.historicalProject");
-      let index = this.indexes.get(id);
-      if (!index || index.token !== entry.token || index.name !== name) {
-        index = { token: entry.token, name, items: entry.snapshot.items.filter(item => !item.deletedAt).map(item => ({ item: { ...item, projectName: name }, search: `${item.title}\n${item.body}\n${name}`.toLocaleLowerCase() })) };
-        this.indexes.set(id, index);
+    const items: ComposerNote[] = [];
+    for (let index = 0; index < notes.length; index++) {
+      if (needle) {
+        let text = texts[index];
+        if (text === undefined) {
+          const entry = notes[index]!;
+          const { item, projectName } = entry;
+          texts[index] = text = entry.text ??= `${item.title}\n${item.body}\n${projectName}`.toLocaleLowerCase();
+        }
+        if (!text.includes(needle)) continue;
       }
-      for (const entry of index.items) if ((!promptsOnly || entry.item.kind === "prompt") && (!needle || entry.search.includes(needle))) found.push(entry.item);
+      if (items.length === LIMIT) return { items, truncated: true, unavailable: unavailable.length };
+      const { item, projectName } = notes[index]!;
+      items.push({ ...item, projectName });
     }
-    found.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
-    return { items: found.slice(0, LIMIT), truncated: found.length > LIMIT, unavailable: unavailable.length };
+    return { items, truncated: false, unavailable: unavailable.length };
   }
   async attachments(paseo: PluginHandlerContext["paseo"], query: string) {
     const result = await this.search(paseo, query, false);
