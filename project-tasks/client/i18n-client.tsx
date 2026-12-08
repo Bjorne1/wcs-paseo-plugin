@@ -154,15 +154,16 @@ export function createClientI18n(client: PluginClientContext, options: {
 }): ClientI18n {
   const device = deviceLanguage();
   // Boot text exists in Chinese and English only: Chinese for any Chinese device, English for everyone else.
-  const bootLanguage = /^zh(-|$)/.test(device) && options.boot[SOURCE_LANGUAGE] ? SOURCE_LANGUAGE : FALLBACK_LANGUAGE;
-  const bootLayers = [options.boot[bootLanguage] ?? {}, KIT_BOOT[bootLanguage] ?? KIT_BOOT[FALLBACK_LANGUAGE]!];
-  let current: Translator = createTranslator(bootLanguage, bootLayers, { missing: "empty" });
+  const builtInLanguage = (language: string) => /^zh(-|$)/.test(language) && options.boot[SOURCE_LANGUAGE] ? SOURCE_LANGUAGE : FALLBACK_LANGUAGE;
+  const bootLayers = (language: string) => [options.boot[language] ?? {}, KIT_BOOT[language] ?? KIT_BOOT[FALLBACK_LANGUAGE]!];
+  const bootLanguage = builtInLanguage(device);
+  let current: Translator = createTranslator(bootLanguage, bootLayers(bootLanguage), { missing: "empty" });
   let full = false, wanted = options.load !== "lazy";
   const cached = catalogs.get(options.pluginId) ?? storedCatalog(options.pluginId);
   if (cached) {
-    // A kept catalog may predate a plugin update: an id it lacks reads as nothing until the server's answer arrives.
+    // Contributions register before the server answers. Use this bundle's boot text for titles absent from an older catalog.
     catalogs.set(options.pluginId, cached);
-    current = createTranslator(cached.language, [cached.catalog], { hash: cached.hash, missing: "empty" });
+    current = createTranslator(cached.language, [cached.catalog, ...bootLayers(builtInLanguage(cached.language))], { hash: cached.hash, missing: "empty" });
     full = true;
   }
   bindTranslator(current);

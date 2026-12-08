@@ -1,14 +1,16 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { auditCatalogs, findMessageIds, findUntranslated } from "../server/i18n-audit";
 import { bindTranslator, catalogIds, createTranslator } from "../shared/i18n";
 import { createLocaleService } from "../server/i18n-server";
 import { BUILTIN_CATALOGS } from "../server/locales";
 import { BoardStore } from "../server/store";
 import { runCli } from "../server/cli";
+import { createClientI18n } from "../client/i18n-client";
 import { t } from "../shared/text";
 import zh from "../shared/locales/zh-CN.json";
 import en from "../shared/locales/en.json";
@@ -24,6 +26,31 @@ afterEach(async () => {
 const temporary = async () => { const home = await mkdtemp(join(tmpdir(), "notes-i18n-")); homes.push(home); return home; };
 
 describe("message catalogs", () => {
+  it("registers the new settings title with an older client catalog before the server replies", () => {
+    const pluginId = "project-tasks-stale-catalog";
+    const oldCatalog = { language: "zh-CN", hash: "0123456789abcdef", catalog: { boot: { settingsTitle: "已缓存的语言设置" } } };
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => key === `paseo-i18n-v1:${pluginId}` ? JSON.stringify(oldCatalog) : null,
+      setItem() {},
+    });
+    const client = { paseo: {}, rpc: () => Promise.resolve({ status: "unchanged" }) } as unknown as PluginClientContext;
+    const i18n = createClientI18n(client, { pluginId, boot: { "zh-CN": { boot: zh.boot }, en: { boot: en.boot } }, load: "lazy" });
+    try {
+      const register = vi.fn((title: string) => {
+        if (!title.trim()) throw new Error("Invalid settings screen: task-board");
+        return () => {};
+      });
+      const remove = i18n.localized(() => register(t("boot.taskBoardSettings")));
+      expect(register).toHaveBeenCalledWith("任务看板");
+      expect(t("boot.settingsTitle")).toBe(oldCatalog.catalog.boot.settingsTitle);
+      expect(t("settings.newTaskPlacement")).toBe("");
+      remove();
+    } finally {
+      i18n.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("has matching ids and placeholders with no untranslated source literals", () => {
     expect(auditCatalogs({ zh, en })).toEqual([]);
     expect(findUntranslated(root)).toEqual([]);
