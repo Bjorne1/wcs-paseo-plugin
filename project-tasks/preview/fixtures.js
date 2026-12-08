@@ -1,6 +1,8 @@
 // In-memory stand-in for the plugin server: realistic synthetic notes and the same RPC semantics as
 // server/store.ts, server/dashboard.ts and server/launch.ts (revisions, expectedRevision, request replay,
 // launch stages). `?scenario=` switches failure and timing modes. Every call is logged to __notesCalls.
+import { taskMetadata } from "../shared/task-order";
+
 export const NOW = Date.parse("2026-09-23T15:00:00Z");
 const minutes = value => new Date(NOW - value * 60_000).toISOString();
 const hours = value => minutes(value * 60);
@@ -124,6 +126,7 @@ function progress(launch, input) {
       const target = board(input.sourceProjectId);
       const item = target.items.find(entry => entry.id === input.itemId);
       if (item?.kind === "task" && item.status === "todo" && !item.deletedAt) {
+        Object.assign(item, taskMetadata({ ...item, status: "doing" }, item));
         item.status = "doing";
         item.revision++;
         target.revision++;
@@ -161,7 +164,8 @@ export async function call(method, input) {
       let itemId;
       if (operation.type === "create") {
         itemId = crypto.randomUUID();
-        target.items.unshift({ ...operation.fields, id: itemId, projectId: input.projectId, revision: 1, createdAt: now, updatedAt: now, deletedAt: null });
+        const item = { ...operation.fields, id: itemId, projectId: input.projectId, revision: 1, createdAt: now, updatedAt: now, deletedAt: null };
+        target.items.unshift({ ...item, ...taskMetadata(item, undefined, undefined, operation.taskPlacement) });
       } else if (operation.type === "emptyTrash") {
         if (target.revision !== operation.expectedRevision) throw new Error("回收站已在另一台设备更新，请刷新后重新确认。");
         for (const item of target.items.filter(item => item.deletedAt)) histories.delete(item.id);
@@ -186,7 +190,8 @@ export async function call(method, input) {
             history.push({ kind: existing.kind, title: existing.title, body: existing.body, status: existing.status, priority: existing.priority, pinned: existing.pinned, revision: existing.revision, updatedAt: existing.updatedAt, deletedAt: existing.deletedAt });
             histories.set(existing.id, history.slice(-10));
           }
-          target.items[index] = { ...existing, ...changes, historyCount: histories.get(existing.id)?.length ?? 0, revision: existing.revision + 1, updatedAt: now };
+          const item = { ...existing, ...changes, historyCount: histories.get(existing.id)?.length ?? 0, revision: existing.revision + 1, updatedAt: now };
+          target.items[index] = { ...item, ...taskMetadata(item, existing, operation.taskOrder) };
         }
       }
       target.revision++; revisionCounter++;

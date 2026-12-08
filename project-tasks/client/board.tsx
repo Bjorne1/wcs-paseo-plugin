@@ -6,7 +6,7 @@ import { FlatList, Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
-import { BOARD_FILE_LIMIT_BYTES, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, noteContentError, readDashboardRpc, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
+import { BOARD_FILE_LIMIT_BYTES, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, noteContentError, noteDisplayTitle, readDashboardRpc, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteKind, type TaskOrder, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
 import { NoteDetail, type QuickToggle } from "./detail";
 import { EditorForm, editorFor, newFields, type Editor } from "./editor";
 import { ActionMenu, Banner, Button, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SplitView, SyncStatus, Toolbar, fontSize, hairline, radius, relativeTime, space, toneColor, type MenuAction } from "./kit";
@@ -22,10 +22,12 @@ import { useLaunchLinks } from "./launch-ui";
 import { QuickManager, QuickStrip, isTemplate, quickChanges, quickCorrections, useQuickList, useQuickSave } from "./quick-ui";
 import { quickRef, type QuickEntry } from "../shared/quick";
 import { taskCreationSettings } from "../shared/task-settings";
-import { enableTaskDrop } from "./web";
+import { enableTaskDrop, type TaskDropTarget } from "./web";
+import { compareTasks, taskOrderBetween } from "../shared/task-order";
+import { TASK_UNDO_MS, boardRequestId, completionUndo, type TaskUndo, type TaskUpdates } from "./task-updates";
 
 /** Live copies the resident plugin keeps for the board: the agent directory and the quick prompt list. */
-export interface NotesServices { directory: AgentDirectory; quick: QuickStore }
+export interface NotesServices { directory: AgentDirectory; quick: QuickStore; tasks?: TaskUpdates }
 
 const kindNoun = (kind: NoteKind) => kind === "task" ? t("board.taskNoun") : kind === "prompt" ? t("board.promptNoun") : t("board.ideaNoun");
 
@@ -41,8 +43,7 @@ const COMPACT_BELOW = 760;
 /** Phones read what is running first; the wide board keeps the 待办 → 已完成 flow. */
 const COMPACT_ORDER: TaskStatus[] = ["doing", "todo", "done"];
 const STATUS_RANK: Record<TaskStatus, number> = { doing: 0, todo: 1, done: 2 };
-let localRequestSequence = 0;
-function requestId() { return `notes-${Date.now().toString(36)}-${(++localRequestSequence).toString(36)}-${Math.random().toString(36).slice(2, 10)}`; }
+const RECENT_COMPLETED = 5;
 function errorText(error: unknown) { return error instanceof Error ? error.message : t("board.operationFailed"); }
 function compareItems(a: BoardItem, b: BoardItem) { return Number(b.pinned) - Number(a.pinned) || Number(b.priority === "high") - Number(a.priority === "high") || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id); }
 function byDeletion(a: BoardItem, b: BoardItem) { return (b.deletedAt ?? "").localeCompare(a.deletedAt ?? "") || compareItems(a, b); }
@@ -98,6 +99,7 @@ function NotesApp(props: HostProps & { defaultProjectId?: string }) {
   const patchBoard = useCallback((snapshot: BoardSnapshot) => {
     queryClient.setQueryData<DashboardData>(queryKey, current => patchDashboard(current, snapshot, Date.now()));
   }, [queryClient, queryKey]);
+  useEffect(() => props.services?.tasks?.subscribe(patchBoard), [props.services?.tasks, patchBoard]);
   const onLayout = useCallback((event: LayoutChangeEvent) => {
     const { width: next, height } = event.nativeEvent.layout;
     setCollapsed(next <= 0 || height <= 0);
@@ -137,12 +139,22 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const [erasing, setErasing] = useState(false);
   const [launchItem, setLaunchItem] = useState<BoardItem | null>(null);
   const [launchOpen, setLaunchOpen] = useState(false);
-  const [dropActive, setDropActive] = useState(false);
-  const doneColumn = useRef<View>(null);
+  const [completion, setCompletion] = useState<{ undo: TaskUndo; title: string } | null>(null);
+  const [expandedDoneScope, setExpandedDoneScope] = useState<string | null>(null);
+  const [dropHint, setDropHint] = useState<{ status: TaskStatus; target: TaskDropTarget | null } | null>(null);
+  const columns = useRef<Partial<Record<TaskStatus, View | null>>>({});
   // Only an explicit refresh shows 同步中; background polls must not re-render the board.
   const [refreshing, setRefreshing] = useState(false);
-  const mutation = useMutation({ mutationFn: (input: WriteBoardInput) => write(input), onSuccess: result => { patchBoard(result.board); } });
+  const mutation = useMutation({ mutationFn: (input: WriteBoardInput) => write(input), onSuccess: result => {
+    if (services?.tasks) services.tasks.publish(result.board);
+    else patchBoard(result.board);
+  } });
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    if (!completion) return;
+    const timer = setTimeout(() => setCompletion(null), TASK_UNDO_MS);
+    return () => clearTimeout(timer);
+  }, [completion]);
   // What the agents each note started are doing (cards, detail): the shared directory plus the plugin's launch records.
   const openAgent = useMemo(() => navigation?.openAgent ? (agentId: string) => navigation.openAgent({ agentId, serverId: host.id }) : undefined, [navigation, host.id]);
   const launches = useLaunchLinks({ directory: services?.directory, hostId: host.id, enabled: visible, open: openAgent });
@@ -159,7 +171,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     inFlight.current = true;
     setOperationError(null); setPendingKey(key);
     const fingerprint = JSON.stringify({ projectId, operation });
-    if (lastRequest.current?.fingerprint !== fingerprint) lastRequest.current = { fingerprint, id: requestId() };
+    if (lastRequest.current?.fingerprint !== fingerprint) lastRequest.current = { fingerprint, id: boardRequestId() };
     try {
       const result = await mutation.mutateAsync({ projectId, requestId: lastRequest.current.id, operation });
       lastRequest.current = null;
@@ -168,6 +180,14 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       if (mounted.current) setOperationError(errorText(error));
       return null;
     } finally { inFlight.current = false; if (mounted.current) setPendingKey(null); }
+  };
+  const showCompletion = (before: BoardItem, result: BoardSnapshot) => {
+    const undo = completionUndo(before, result);
+    if (undo && mounted.current) setCompletion({ undo, title: noteDisplayTitle(before) });
+  };
+  const undoCompletion = async (undo: TaskUndo) => {
+    const result = await perform(undo.projectId, { type: "update", id: undo.id, expectedRevision: undo.revision, fields: { status: undo.status } }, `${undo.projectId}:${undo.id}`);
+    if (result && mounted.current) setCompletion(current => current?.undo === undo ? null : current);
   };
   const eraseConfirmed = async () => {
     if (!erase || erasing || inFlight.current) return;
@@ -271,9 +291,11 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const [settledSearch, setSettledSearch] = useState("");
   useEffect(() => { const timer = setTimeout(() => setSettledSearch(search), 160); return () => clearTimeout(timer); }, [search]);
   const needle = settledSearch.trim().toLowerCase();
-  const sorted = useMemo(() => (trash ? [...trashedItems] : activeItems.filter(item => item.kind === kind)).sort(trash ? byDeletion : compareItems), [activeItems, trashedItems, trash, kind]);
+  const sorted = useMemo(() => (trash ? [...trashedItems] : activeItems.filter(item => item.kind === kind))
+    .sort(trash ? byDeletion : kind === "task" ? (a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || compareTasks(a, b) : compareItems), [activeItems, trashedItems, trash, kind]);
   const indexed = useMemo(() => sorted.map(item => ({ item, text: searchText(item) })), [sorted]);
   const items = useMemo(() => indexed.filter(entry => !needle || entry.text.includes(needle)).map(entry => entry.item), [indexed, needle]);
+  const visibleByKey = useMemo(() => new Map(items.map(item => [itemKey(item), item])), [items]);
   const boardView = kind === "task" && !trash && !groupByProject && !compact;
   const split = !compact && !boardView;
   const showProject = scopeId === ALL_PROJECT_ID;
@@ -290,7 +312,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       const order = new Map(projects.map((project, index) => [project.id, index]));
       return [...groups].sort(([a], [b]) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity) || a.localeCompare(b)).map(([projectId, group]) => ({
         key: `project:${projectId}`, title: projectName(projectId), projectId, collapsible: true,
-        items: kind === "task" ? [...group].sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || compareItems(a, b)) : group,
+        items: group,
       }));
     }
     if (kind === "task") return COMPACT_ORDER.map(status => ({ key: `status:${status}`, title: STATUS_LABELS[status], status, items: byStatus[status], collapsible: true }));
@@ -321,7 +343,9 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     if (noteContentError(draft.fields)) return;
     if (!projects.some(project => project.id === draft.projectId)) { setOperationError(t("board.invalidProject")); return; }
     const fields = { ...draft.fields, title: draft.fields.title.trim() };
-    const result = await perform(draft.projectId, draft.original ? { type: "update", id: draft.original.id, expectedRevision: draft.original.revision, fields } : { type: "create", fields });
+    const taskPlacement = fields.kind === "task" && taskCreation.status === "ready" && taskCreation.values.placement === "bottom" ? "bottom" : undefined;
+    const result = await perform(draft.projectId, draft.original ? { type: "update", id: draft.original.id, expectedRevision: draft.original.revision, fields }
+      : { type: "create", fields, ...(taskPlacement ? { taskPlacement } : {}) });
     if (!result) return;
     if (mounted.current) {
       if (scopeId !== ALL_PROJECT_ID && draft.projectId !== scopeId) setScopeId(ALL_PROJECT_ID);
@@ -329,11 +353,12 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       if (fields.kind === "task") openSection(`status:${fields.status}`);
       if (!draft.original) { setSearch(""); setSelectedKey(`${draft.projectId}:${result.itemId}`); }
       setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
+      if (draft.original?.kind === "task" && fields.kind === "task" && fields.status === "done") showCompletion(draft.original, result.board);
       toast.show(draft.original ? t("board.saved") : t("board.savedTo", { project: projectName(draft.projectId) }), { variant: "success" });
     }
     if (!draft.original && fields.kind === "task") {
       const remembered = taskCreation.status === "ready" && (taskCreation.values.projectId === draft.projectId
-        || await taskCreation.save({ projectId: draft.projectId }, taskCreation.revision));
+        || await taskCreation.save({ ...taskCreation.values, projectId: draft.projectId }, taskCreation.revision));
       if (!remembered && mounted.current) setOperationError(t("board.rememberProjectFailed"));
     }
   };
@@ -341,6 +366,19 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     const syncedAt = queryClient.getQueryState(queryKey)?.dataUpdatedAt;
     setMenuHint(syncedAt ? t("board.storedAndSynced", { host: host.label, time: relativeTime(syncedAt) }) : t("board.storedAt", { host: host.label }));
     setMenuOpen(true);
+  };
+
+  const changeTask = async (item: BoardItem, next: TaskStatus, taskOrder?: TaskOrder) => {
+    const result = await perform(item.projectId, {
+      type: "update", id: item.id, expectedRevision: item.revision,
+      fields: next === item.status ? {} : { status: next }, ...(taskOrder ? { taskOrder } : {}),
+    }, itemKey(item));
+    if (!result || !mounted.current) return;
+    if (next === "done") showCompletion(item, result.board);
+    else if (next !== item.status) {
+      setCompletion(current => current?.undo.id === item.id && current.undo.projectId === item.projectId ? null : current);
+      if (!boardView && sheet === null) toast.show(t("board.movedStatus", { status: STATUS_LABELS[next] }), { variant: "success" });
+    }
   };
 
   // Stable row callbacks that always run the latest handlers, so memoized rows skip unrelated re-renders.
@@ -360,10 +398,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       setSheet(current => current?.mode === "detail" && current.key === itemKey(item) ? null : current);
       toast.show(t("board.restoredKind", { kind: KIND_LABELS[item.kind] }), { variant: "success" });
     }),
-    status: (item, next) => void perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields: { status: next } }, itemKey(item)).then(result => {
-      // On the board the card visibly changes column; in a list it may leave a collapsed section.
-      if (result && mounted.current && !boardView && sheet === null) toast.show(t("board.movedStatus", { status: STATUS_LABELS[next] }), { variant: "success" });
-    }),
+    status: (item, next) => void changeTask(item, next),
     update: (item, fields) => void perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields }, itemKey(item)),
   };
   const actions = useMemo<NoteActions>(() => ({
@@ -371,11 +406,48 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     remove: item => latest.current.remove(item), restore: item => latest.current.restore(item), status: (item, next) => latest.current.status(item, next), update: (item, fields) => latest.current.update(item, fields),
   }), []);
   const hasColumns = boardView && items.length > 0;
-  const finishDraggedTask = useCallback((key: string) => {
-    const item = byStatus.doing.find(candidate => itemKey(candidate) === key);
-    if (item && !inFlight.current) actions.status(item, "done");
-  }, [byStatus.doing, actions]);
-  useEffect(() => hasColumns ? enableTaskDrop(doneColumn.current, finishDraggedTask, setDropActive) : undefined, [hasColumns, finishDraggedTask]);
+  const dragHandlers = useRef({
+    accepts: (_key: string, _status: TaskStatus): boolean => false,
+    drop: (_key: string, _status: TaskStatus, _target: TaskDropTarget | null) => {},
+  });
+  dragHandlers.current = {
+    accepts(key, status) {
+      const item = visibleByKey.get(key);
+      if (!item || inFlight.current) return false;
+      return status === "done" ? item.status === "doing" : item.status === status || (status === "doing" && item.status === "done");
+    },
+    drop(key, status, target) {
+      const item = visibleByKey.get(key);
+      if (!item || target?.key === key) return;
+      if (status === "done") { void changeTask(item, status); return; }
+      const ordered = allItems.filter(candidate => candidate.kind === "task" && candidate.deletedAt === null
+        && candidate.status === status && candidate.pinned === item.pinned).sort(compareTasks);
+      const previousIndex = ordered.indexOf(item);
+      const remaining = ordered.filter(candidate => candidate !== item);
+      const hit = target ? visibleByKey.get(target.key) : undefined;
+      const visibleGroup = byStatus[status].filter(candidate => candidate !== item && candidate.pinned === item.pinned);
+      const beforeGroup = hit?.pinned === true && !item.pinned;
+      const anchor = hit?.pinned === item.pinned ? hit : beforeGroup ? visibleGroup[0] : visibleGroup.at(-1);
+      const beforeAnchor = anchor === hit ? target?.edge === "before" : beforeGroup;
+      const at = anchor ? remaining.indexOf(anchor) + Number(!beforeAnchor) : beforeGroup ? 0 : remaining.length;
+      if (previousIndex === at) return;
+      void changeTask(item, status, taskOrderBetween(item, remaining[at - 1], remaining[at]));
+    },
+  };
+  useEffect(() => {
+    if (!hasColumns) return;
+    const removers = STATUSES.map(status => enableTaskDrop(columns.current[status], {
+      scope: host.id,
+      accepts: key => dragHandlers.current.accepts(key, status),
+      onDrop: (key, target) => dragHandlers.current.drop(key, status, target),
+      onHover: (hovered, target) => setDropHint(previous => {
+        if (!hovered) return previous?.status === status ? null : previous;
+        if (previous?.status === status && previous.target?.key === target?.key && previous.target?.edge === target?.edge) return previous;
+        return { status, target };
+      }),
+    }));
+    return () => { for (const remove of removers) remove?.(); };
+  }, [hasColumns, host.id]);
 
   // ── Toolbar ────────────────────────────────────────────────────────────────────────────────────────────
   // Quiet unless something is happening: a spinner while refreshing on request, a dot while the last sync failed.
@@ -451,21 +523,26 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
         color={section.status ? statusText(theme, section.status) : section.projectId ? colors.foreground : undefined} />;
     }} />;
   // Column heads carry the status color: glyph, name and count, over a rule in the same color.
-  const column = (status: TaskStatus) => <View key={status} ref={status === "done" ? doneColumn : undefined} testID={`task-column-${status}`} style={{
+  const canExpandDone = !needle && byStatus.done.length > RECENT_COMPLETED;
+  const doneExpanded = expandedDoneScope === scopeId;
+  const column = (status: TaskStatus) => <View key={status} ref={view => { columns.current[status] = view; }} testID={`task-column-${status}`} style={{
     flex: 1, minWidth: 0, minHeight: 0, borderRadius: radius.md,
-    backgroundColor: status === "done" && dropActive ? toneColor(theme, "success", "soft") : "transparent",
+    backgroundColor: dropHint?.status === status && (status === "done" || !dropHint.target) ? toneColor(theme, STATUS_TONES[status], "soft") : "transparent",
   }}>
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 40, paddingLeft: space.xs }}>
       <StatusGlyph theme={theme} status={status} size={14} />
       <Text style={{ color: statusText(theme, status), fontSize: fontSize.small, fontWeight: "600" }}>{STATUS_LABELS[status]}</Text>
       <Text style={{ color: status === "todo" ? colors.foregroundMuted : statusText(theme, status), fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{byStatus[status].length}</Text>
       <Spacer />
+      {status === "done" && canExpandDone ? <Button theme={theme} variant="ghost" size="sm" label={t(doneExpanded ? "board.collapseCompleted" : "board.viewCompleted")}
+        onPress={() => setExpandedDoneScope(doneExpanded ? null : scopeId)} /> : null}
       <IconButton theme={theme} icon="Plus" size="sm" label={t("board.createStatusTask", { status: STATUS_LABELS[status] })} disabled={creatingDisabled} onPress={() => openCreate(status)} />
     </View>
     <View style={{ height: 2, marginBottom: space.sm, borderRadius: 1, backgroundColor: status === "todo" ? colors.border : statusColor(theme, status) }} />
-    <FlatList data={byStatus[status]} keyExtractor={itemKey} initialNumToRender={10} maxToRenderPerBatch={10} windowSize={5}
+    <FlatList data={status === "done" && canExpandDone && !doneExpanded ? byStatus.done.slice(0, RECENT_COMPLETED) : byStatus[status]} keyExtractor={itemKey} initialNumToRender={10} maxToRenderPerBatch={10} windowSize={5}
       style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: space.xl }} ItemSeparatorComponent={() => <View style={{ height: space.sm }} />}
-      renderItem={({ item }) => <NoteCard theme={theme} item={item} project={showProject ? projectOf(item.projectId) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches} />}
+      renderItem={({ item }) => <NoteCard theme={theme} item={item} project={showProject ? projectOf(item.projectId) : null} busy={pendingKey === itemKey(item)}
+        actions={actions} launches={launches} dragScope={host.id} dropEdge={status !== "done" && dropHint?.target?.key === itemKey(item) ? dropHint.target.edge : undefined} />}
       ListEmptyComponent={<View style={{ minHeight: 64, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: toneColor(theme, STATUS_TONES[status], "line") }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("board.none")}</Text>
       </View>} />
@@ -482,8 +559,11 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   else content = list;
 
   const sheetTitle = sheet?.mode === "editor" ? (sheet.editor.original ? t("board.edit", { kind: kindNoun(sheet.editor.fields.kind) }) : t("board.create", { kind: kindNoun(sheet.editor.fields.kind) })) : sheetItem ? (sheetItem.deletedAt ? t("board.trashDetail", { kind: KIND_LABELS[sheetItem.kind] }) : t("board.detail", { kind: KIND_LABELS[sheetItem.kind] })) : "";
+  const completionBanner = completion ? <Banner theme={theme} tone="success" message={t("board.taskCompleted", { title: completion.title })}
+    action={{ label: t("board.undoCompletion"), onPress: () => void undoCompletion(completion.undo) }} onDismiss={() => setCompletion(null)} /> : null;
   return <View style={{ flex: 1, minHeight: 0 }}>
     {toolbar}
+    {completionBanner && !sheet ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}>{completionBanner}</View> : null}
     {operationError && !sheet ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /></View> : null}
     {board.isError && board.data ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="warning" message={t("board.syncInterrupted")} action={{ label: t("board.retry"), onPress: () => void refresh() }} /></View> : null}
     {unavailable.length > 0 && scopeUnavailable.length === 0 ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="warning" message={unavailableText(unavailable, projectName)} /></View> : null}
@@ -494,6 +574,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       {/* The editor bounds its own scrolling so 保存 stays pinned; the detail is content-sized. */}
       <Modal.Content scrollable={!editor} contentContainerStyle={editor ? { padding: 0, gap: 0 } : { padding: space.xl, gap: space.lg }}>
         {sheet?.mode === "detail" && sheetItem ? <>
+          {completionBanner}
           {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
           <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} />
         </> : null}

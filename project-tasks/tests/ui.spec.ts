@@ -80,7 +80,7 @@ test("status: the glyph advances a task with one write and does not open the car
   expect((await writes(page))[1]!.input.operation).toMatchObject({ expectedRevision: 2, fields: { status: "done" } });
 });
 
-test("status: drag a doing task into an empty done column", async ({ page }, info) => {
+test("status: drag a doing task into an empty done column and back", async ({ page }, info) => {
   test.skip(info.project.name === "mobile", "Compact layouts use status buttons");
   await open(page);
   await button(page, "筛选项目：全部项目").click();
@@ -89,7 +89,60 @@ test("status: drag a doing task into an empty done column", async ({ page }, inf
   const task = "重写 infra-monitor 的告警分级";
   await button(page, task).dragTo(done);
   await expect(done.getByRole("button", { name: task, exact: true })).toBeVisible();
-  expect((await writes(page)).map(call => call.input.operation.fields)).toEqual([{ status: "done" }]);
+  const doing = page.getByTestId("task-column-doing");
+  await done.getByRole("button", { name: task, exact: true }).dragTo(doing);
+  await expect(doing.getByRole("button", { name: task, exact: true })).toBeVisible();
+  expect((await writes(page)).map(call => call.input.operation.fields)).toEqual([{ status: "done" }, { status: "doing" }]);
+});
+
+test("status: the inline completion button can be undone without opening the task", async ({ page }) => {
+  await open(page);
+  const task = "排查 release-pipeline 夜间构建偶发失败";
+  const complete = button(page, `${task}：移到已完成`);
+  await complete.click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(complete).toHaveCount(0);
+  await button(page, "撤销").click();
+  await expect(complete).toBeVisible();
+  expect((await writes(page)).map(call => call.input.operation.fields)).toEqual([{ status: "done" }, { status: "doing" }]);
+});
+
+test("order: drag a task ahead of a flagged task from another project", async ({ page }, info) => {
+  test.skip(info.project.name === "mobile", "Compact layouts use the status list");
+  await open(page);
+  const first = "整理 2.0 迁移后的发布清单", second = "复核 checkout-service 压测报告";
+  const todo = page.getByTestId("task-column-todo");
+  const cards = todo.getByRole("button", { name: /^(整理 2\.0 迁移后的发布清单|复核 checkout-service 压测报告)$/ });
+  await expect(cards.first()).toHaveAttribute("aria-label", second);
+  await button(page, first).dragTo(button(page, second), { targetPosition: { x: 70, y: 4 } });
+  await expect(cards.first()).toHaveAttribute("aria-label", first);
+  expect((await writes(page))[0]!.input).toMatchObject({ projectId: "prj_web", operation: { type: "update", fields: {}, taskOrder: { key: expect.any(String), offset: expect.any(String) } } });
+});
+
+test("order: use the saved column-end setting for a new task", async ({ page }) => {
+  await open(page, "&settings=board");
+  const placement = page.getByRole("tab", { name: "列尾" });
+  await placement.click();
+  await expect(placement).toHaveAttribute("aria-selected", "true");
+  await page.goto("/?chrome=0");
+  await button(page, "新建任务").click();
+  await page.getByRole("textbox", { name: "标题" }).fill("加入队尾");
+  await button(page, "保存").click();
+  await expect(button(page, "加入队尾")).toBeVisible();
+  expect((await writes(page))[0]!.input.operation).toMatchObject({ type: "create", taskPlacement: "bottom" });
+});
+
+test("history: reveal the older completed tasks through the column and search", async ({ page }, info) => {
+  test.skip(info.project.name === "mobile", "Compact layouts have a collapsible status group");
+  await open(page, "&scenario=many");
+  const done = page.getByTestId("task-column-done");
+  const task = "补齐 CLI 的 --json 输出文档";
+  await expect(done.getByRole("button", { name: task, exact: true })).toHaveCount(0);
+  await button(page, "查看全部").click();
+  await expect(button(page, "收起")).toBeVisible();
+  await button(page, "收起").click();
+  await page.getByPlaceholder("搜索任务").fill("CLI 的 --json");
+  await expect(done.getByRole("button", { name: task, exact: true })).toBeVisible();
 });
 
 test("delete moves the note to 回收站 in one write; 恢复 brings it back", async ({ page }) => {

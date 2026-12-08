@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { BoardStore } from "../server/store";
 import { BoardStore as OldStore } from "./fixtures/v0_9/server/store";
 import type { NoteFields } from "../shared/schema";
+import { compareTasks } from "../shared/task-order";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -23,6 +24,16 @@ async function fixture() {
 }
 
 describe("versioned external history", () => {
+  it("keeps the existing order when a task from a legacy board is edited or flagged", async () => {
+    const { old, store, original } = await fixture();
+    const trashed = original.items.find(item => item.deletedAt !== null)!;
+    await old.write({ projectId, requestId: "legacy-restore", operation: { type: "restore", id: trashed.id, expectedRevision: trashed.revision } });
+    const ordered = (await store.read(projectId)).items.sort(compareTasks);
+    const second = ordered[1]!;
+    const changed = await store.write({ projectId, requestId: "legacy-edit-and-flag", operation: { type: "update", id: second.id, expectedRevision: second.revision, fields: { title: "编辑后的任务", priority: "high" } } });
+    expect(changed.board.items.sort(compareTasks).map(item => item.id)).toEqual(ordered.map(item => item.id));
+  });
+
   it("migrates actual 0.9.0 output without losing a version and blocks actual 0.9.0 reads and writes afterwards", async () => {
     const { root, old, store, original, file } = await fixture();
     expect(JSON.parse(await readFile(file, "utf8")).version).toBe(1);

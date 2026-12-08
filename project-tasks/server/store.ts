@@ -8,6 +8,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { BOARD_FILE_LIMIT_BYTES, OVERVIEW_LIMIT_BYTES, fieldsSchema, noteVersionSchema, itemSchema, snapshotSchema, writeBoardInputSchema, type BoardSnapshot, type NoteVersion, type UnavailableBoard, type WriteBoardInput } from "../shared/schema";
+import { taskMetadata, taskOrderFor } from "../shared/task-order";
 
 const storedItemSchema = itemSchema.safeExtend({ history: z.array(noteVersionSchema).optional(), historyKeys: z.array(z.string()).optional() });
 const historySchema = z.object({ projectId: z.string(), itemId: z.string().uuid(), versions: z.array(noteVersionSchema), protectedKeys: z.array(z.string()).default([]), committedKeys: z.array(z.string()).optional() });
@@ -477,7 +478,9 @@ export class BoardStore {
     let removedIds: string[] = [];
     if (op.type === "create") {
       if (doc.items.length >= 4000) throw new Error(t("serverStore.noteLimit"));
-      itemId = randomUUID(); doc.items.unshift(storedItemSchema.parse({ ...op.fields, id: itemId, projectId: input.projectId, revision: 1, createdAt: now, updatedAt: now, deletedAt: null, historyCount: 0, historyKeys: [] }));
+      itemId = randomUUID();
+      const item = { ...op.fields, id: itemId, projectId: input.projectId, revision: 1, createdAt: now, updatedAt: now, deletedAt: null, historyCount: 0, historyKeys: [] };
+      doc.items.unshift(storedItemSchema.parse({ ...item, ...taskMetadata(item, undefined, undefined, op.taskPlacement) }));
     } else if (op.type === "emptyTrash") {
       if (doc.revision !== op.expectedRevision) throw new Error(t("serverStore.trashChanged"));
       removedIds = doc.items.filter(item => item.deletedAt !== null).map(item => item.id);
@@ -496,6 +499,7 @@ export class BoardStore {
         const saved = await this.historyData(input.projectId, itemId), present = new Set(saved.versions.map(versionKey));
         existing.historyKeys = (existing.historyKeys ?? saved.committedKeys ?? []).filter(key => present.has(key));
         existing.historyCount = Math.min(10, existing.historyKeys.length);
+        if (existing.kind === "task") existing.taskOrder = taskOrderFor(existing);
         existing.revision++; existing.updatedAt = now;
         doc.pendingHistory = [{ itemId, keys: [...existing.historyKeys] }];
       } else {
@@ -504,7 +508,10 @@ export class BoardStore {
         const version = versions.find(entry => entry.revision === (op.type === "restoreVersion" ? op.revision : -1));
         if (op.type === "restoreVersion" && !version) throw new Error(t("serverStore.versionMissing"));
         const changes = op.type === "update" ? op.fields : version ? fieldsSchema.parse(version) : { deletedAt: op.type === "delete" ? now : null };
-        const updated = storedItemSchema.parse({ ...existing, ...changes, revision: existing.revision + 1, updatedAt: now });
+        const item = { ...existing, ...changes, revision: existing.revision + 1, updatedAt: now };
+        const order = op.type === "update" ? op.taskOrder : undefined;
+        if (order && (item.kind !== "task" || item.status === "done")) throw new Error(t("serverStore.taskOrderUnavailable"));
+        const updated = storedItemSchema.parse({ ...item, ...taskMetadata(item, existing, order) });
         const contentChanged = ("title" in changes && changes.title !== existing.title) || ("body" in changes && changes.body !== existing.body) || ("kind" in changes && changes.kind !== existing.kind);
         if (contentChanged) {
           const history = await this.history(input.projectId, itemId, existing.historyKeys);

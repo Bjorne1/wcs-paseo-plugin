@@ -1,11 +1,15 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
+import { taskPlacementSchema } from "./schema";
 
 export const taskCreationSettings = defineSettings({
   id: "task-creation",
   scope: "host",
   version: 1,
-  schema: z.object({ projectId: z.string().min(1).max(512).nullable().default(null) }),
+  schema: z.object({
+    projectId: z.string().min(1).max(512).nullable().default(null),
+    placement: taskPlacementSchema.default("top"),
+  }),
 });
 
 export const agentDefaultsSchema = z.object({

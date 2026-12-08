@@ -7,6 +7,8 @@ import path from "node:path";
 import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { launchInputSchema, launchReceiptSchema, type LaunchAgent, type LaunchInput, type LaunchOptions, type LaunchOptionsInput, type LaunchProvider, type LaunchReceipt, type LaunchRecord, type WorkspaceChoice } from "../shared/launch";
+import type { LaunchedTask, LaunchTaskLink } from "../shared/launch-task";
+import { noteDisplayTitle } from "../shared/schema";
 import { ProjectDirectory, withTimeout, type PaseoProject } from "./dashboard";
 import { BoardStore, defaultStorageRoot, syncDirectory } from "./store";
 
@@ -146,6 +148,24 @@ export class LaunchService {
     try { return journalSchema.parse(JSON.parse(await readFile(this.file(id), "utf8"))); }
     catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return null; throw new Error(t("serverLaunch.journalReadFailed")); }
   }
+
+  async task(link: LaunchTaskLink, paseo: Paseo): Promise<LaunchedTask | null> {
+    const record = await this.read(link.launchId);
+    if (!record || record.launchId !== link.launchId || (record.agentId && record.agentId !== link.agentId) || (record.itemId && record.itemId !== link.itemId)) return null;
+    // The directory can announce a new agent before its ID reaches the journal. Older journals have only the agent
+    // ID, so those links also need the labels on the agent to identify the original note.
+    if (!record.agentId || !record.itemId) {
+      const labels = { [LAUNCH_LABEL]: link.launchId, [ITEM_LABEL]: link.itemId };
+      const result = await withTimeout(paseo.agents.list({ filter: { labels, includeArchived: true }, page: { limit: 5 } }), 5_000, t("serverLaunch.agentLookupTimeout"));
+      if (!result.entries.some(({ agent }) => agent.id === link.agentId && agent.labels?.[LAUNCH_LABEL] === link.launchId && agent.labels?.[ITEM_LABEL] === link.itemId)) return null;
+    }
+    const boards = record.sourceProjectId ? [await this.boards.read(record.sourceProjectId)] : await this.boards.readAll();
+    const matches = boards.flatMap(board => board.items.filter(item => item.id === link.itemId));
+    const item = matches.length === 1 ? matches[0] : undefined;
+    return item?.kind === "task" && item.deletedAt === null
+      ? { projectId: item.projectId, id: item.id, revision: item.revision, status: item.status, title: noteDisplayTitle(item) } : null;
+  }
+
   private async save(record: Journal) {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     // A unique temp file: an overlapping writer (e.g. the old process during a reload) must not interleave bytes.

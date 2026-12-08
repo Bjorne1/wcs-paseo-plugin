@@ -15,6 +15,8 @@ import { notesAttachmentSource } from "./shared/composer-boot";
 import { showComposerNotice } from "./client/composer-notice";
 import { createAgentDirectory } from "./client/agent-directory";
 import { createQuickStore } from "./client/quick-store";
+import { contributeTaskPills } from "./client/task-pills";
+import { createTaskUpdates, type TaskWrite } from "./client/task-updates";
 import type { QuickActions } from "./client/quick-send";
 import { createElement, type ComponentType } from "react";
 
@@ -33,10 +35,10 @@ export default function contribute(client: PluginClientContext) {
   // does not wait for the full catalog, which only the views need).
   const quickChunk = createChunkLoader(client, { rpc: getClientChunk, manifest: QUICK_CHUNK, label: () => t("boot.name"),
     text: { ready: () => Promise.resolve(), translator: () => i18n.translator(), subscribe: listener => i18n.subscribe(listener) } });
-  const actions = () => quickChunk.load() as unknown as Promise<QuickActions>;
+  const actions = () => quickChunk.load() as unknown as Promise<QuickActions & { writeTask: TaskWrite }>;
   // One live copy of the agent directory and of the quick prompt list, shared by the pills and the board (task-card
   // status, the quick prompt manager), which get them as a prop.
-  const services = { directory: createAgentDirectory(client.paseo), quick: createQuickStore(client) };
+  const services = { directory: createAgentDirectory(client.paseo), quick: createQuickStore(client), tasks: createTaskUpdates() };
   const withServices = (Lazy: ComponentType<any>) => function NotesView(props: object) { return createElement(Lazy, { ...props, services }); };
   const NotesSurface = withServices(lazy("notes")), PromptScreen = lazy("prompts"), NotesWorkspacePanel = withServices(lazy(PLUGIN_ID));
   const removers: (() => void)[] = [];
@@ -68,14 +70,16 @@ export default function contribute(client: PluginClientContext) {
   if (typeof client.addSettingsScreen === "function") {
     own(client.addSettingsScreen({ id: "language", title: t("boot.settingsTitle"), icon: "Languages", Component: lazy("language") }));
     own(i18n.localized(() => client.addSettingsScreen({ id: "task-launch", title: t("boot.taskLaunchSettings"), icon: "SlidersHorizontal", Component: lazy("task-launch-settings") })));
+    own(i18n.localized(() => client.addSettingsScreen({ id: "task-board", title: t("boot.taskBoardSettings"), icon: "Columns3", Component: lazy("task-board-settings") })));
   }
   const stopPills = contributePromptPills(client, lazy("prompt-popover"), services, actions);
+  const stopTaskPills = contributeTaskPills(client, services.directory, services.tasks, async input => (await actions()).writeTask(input), i18n.subscribe);
   let stopped = false;
   return () => {
     if (stopped) return;
     stopped = true;
     const failures: unknown[] = [];
-    for (const remove of [stopPills, ...removers.reverse(), () => services.directory.dispose(), () => services.quick.dispose(), () => i18n.dispose()]) {
+    for (const remove of [stopTaskPills, stopPills, ...removers.reverse(), () => services.directory.dispose(), () => services.quick.dispose(), () => i18n.dispose()]) {
       try { remove(); } catch (error) { failures.push(error); }
     }
     if (failures.length) throw new AggregateError(failures, t("boot.unloadFailed"));

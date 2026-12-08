@@ -12,6 +12,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
 import { INBOX_DESCRIPTION, projectsRpc, readBoardRpc, readDashboardRpc, writeBoardRpc, type NoteFields } from "../shared/board";
 import { launchOptionsRpc, launchRpc, launchStatusRpc, type LaunchInput } from "../shared/launch";
+import { launchedTaskRpc } from "../shared/launch-task";
 
 const fields: NoteFields = { kind: "task", title: "上线检查", body: "逐项核对", status: "todo", priority: "high", pinned: false };
 const ready = (provider: string) => ({
@@ -101,7 +102,7 @@ describe("board RPCs", () => {
   it("registers every contract and serves dashboard deltas through validated RPCs", async () => {
     const paseo = fakePaseo();
     const { call, handlers, cleanup } = host(paseo);
-    expect([...handlers.keys()].sort()).toEqual(["project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.history", "project-notes.launch", "project-notes.launch-agent-options", "project-notes.launch-options", "project-notes.launch-status", "project-notes.launches", "project-notes.projects", "project-notes.prompt.environment", "project-notes.quick.note", "project-notes.quick.send", "project-notes.read", "project-notes.write"]);
+    expect([...handlers.keys()].sort()).toEqual(["project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.history", "project-notes.launch", "project-notes.launch-agent-options", "project-notes.launch-options", "project-notes.launch-status", "project-notes.launched-task", "project-notes.launches", "project-notes.projects", "project-notes.prompt.environment", "project-notes.quick.note", "project-notes.quick.send", "project-notes.read", "project-notes.write"]);
     const empty = await call(readDashboardRpc, {});
     if (empty.unchanged) throw new Error("expected data");
     expect(empty.boards).toEqual([]);
@@ -290,7 +291,11 @@ describe("launch RPCs", () => {
     }
     expect((await call(readBoardRpc, { projectId: "__inbox__" })).items[0]?.status).toBe("todo");
     await call(launchRpc, launchInput(itemId, { ...options, launchId: "launch-existing", workspaceId: "available", prompt: "逐项核对" }));
-    expect(await settle(call, "launch-existing")).toMatchObject({ stage: "started", workspaceId: "available" });
+    const receipt = await settle(call, "launch-existing");
+    expect(receipt).toMatchObject({ stage: "started", workspaceId: "available" });
+    const link = { launchId: "launch-existing", agentId: receipt.agentId!, itemId };
+    expect(await call(launchedTaskRpc, link)).toMatchObject({ projectId: "__inbox__", id: itemId, status: "doing" });
+    expect(await call(launchedTaskRpc, { ...link, agentId: "different-agent" })).toBeNull();
     expect(paseo.workspaces.create).not.toHaveBeenCalled();
     expect(paseo.log.agents).toEqual([expect.objectContaining({ workspaceId: "available", config: expect.objectContaining({ provider: "claude/m1" }) })]);
     expect(paseo.providers.snapshot).toHaveBeenCalledWith({ cwd: "/repo/worktree" });

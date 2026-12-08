@@ -9,6 +9,7 @@ import { DashboardService, ProjectDirectory, boardProjects } from "./server/dash
 import { projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, writeBoardRpc } from "./shared/board";
 import { LaunchService, loadLaunchProviders } from "./server/launch";
 import { launchAgentOptionsRpc, launchesRpc, launchOptionsRpc, launchRpc, launchStatusRpc } from "./shared/launch";
+import { launchedTaskRpc } from "./shared/launch-task";
 import { taskCreationSettings, taskLaunchSettings } from "./shared/task-settings";
 import { ComposerLibrary } from "./server/composer";
 import { probeProject } from "./server/enhance";
@@ -66,6 +67,7 @@ export default function contribute(server: PluginServerContext) {
   });
   handle(launchRpc, (input, { paseo }) => launches.start(input, paseo));
   handle(launchStatusRpc, (input, { paseo }) => launches.status(input.launchId, paseo));
+  handle(launchedTaskRpc, (input, { paseo }) => launches.task(input, paseo));
   handle(launchesRpc, async ({ revision, itemId }, { paseo }) => {
     const result = await launches.records(itemId ? { itemId, paseo } : {});
     return !itemId && revision === result.revision ? { unchanged: true as const, revision } : result;

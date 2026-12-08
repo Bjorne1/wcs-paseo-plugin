@@ -42,11 +42,15 @@ export function findComposerDraft(): ComposerDraft | null {
 }
 
 const taskDragType = `application/x-${PLUGIN_ID}-task`;
+const taskRowAttribute = `data-${PLUGIN_ID}-task`;
+export type TaskDropTarget = { key: string; edge: "before" | "after" };
+let activeTaskDrag: { scope: string; key: string } | null = null;
 type TaskDragEvent = {
   preventDefault(): void;
+  clientY: number;
+  target: { closest?(selector: string): DragElement | null } | null;
   relatedTarget: unknown;
   dataTransfer: {
-    types: ArrayLike<string>;
     effectAllowed: string;
     dropEffect: string;
     setData(type: string, value: string): void;
@@ -55,46 +59,67 @@ type TaskDragEvent = {
 };
 type DragElement = {
   setAttribute(name: string, value: string): void;
+  getAttribute(name: string): string | null;
   removeAttribute(name: string): void;
   contains(target: unknown): boolean;
+  getBoundingClientRect(): { top: number; height: number };
   addEventListener(name: string, listener: (event: TaskDragEvent) => void): void;
   removeEventListener(name: string, listener: (event: TaskDragEvent) => void): void;
 };
 
-export function enableTaskDrag(node: unknown, key: string) {
+export function enableTaskDrag(node: unknown, scope: string, key: string) {
   if (!node || Platform.OS !== "web") return;
   const element = node as DragElement;
   const start = ({ dataTransfer }: TaskDragEvent) => {
     if (!dataTransfer) return;
+    activeTaskDrag = { scope, key };
     dataTransfer.effectAllowed = "move";
     dataTransfer.setData(taskDragType, key);
   };
+  const end = () => { if (activeTaskDrag?.scope === scope && activeTaskDrag.key === key) activeTaskDrag = null; };
   element.setAttribute("draggable", "true");
+  element.setAttribute(taskRowAttribute, key);
   element.addEventListener("dragstart", start);
+  element.addEventListener("dragend", end);
   return () => {
+    end();
     element.removeEventListener("dragstart", start);
+    element.removeEventListener("dragend", end);
+    element.removeAttribute(taskRowAttribute);
     element.removeAttribute("draggable");
   };
 }
 
-export function enableTaskDrop(node: unknown, onDrop: (key: string) => void, onHover: (hovered: boolean) => void) {
+export function enableTaskDrop(node: unknown, options: {
+  scope: string;
+  accepts(key: string): boolean;
+  onDrop(key: string, target: TaskDropTarget | null): void;
+  onHover(hovered: boolean, target: TaskDropTarget | null): void;
+}) {
   if (!node || Platform.OS !== "web") return;
   const element = node as DragElement;
+  const targetAt = (event: TaskDragEvent): TaskDropTarget | null => {
+    const row = event.target?.closest?.(`[${taskRowAttribute}]`);
+    const key = row?.getAttribute(taskRowAttribute);
+    if (!row || !key || !element.contains(row)) return null;
+    const bounds = row.getBoundingClientRect();
+    return { key, edge: event.clientY < bounds.top + bounds.height / 2 ? "before" : "after" };
+  };
   const over = (event: TaskDragEvent) => {
-    if (!event.dataTransfer || !Array.from(event.dataTransfer.types).includes(taskDragType)) return;
+    if (!event.dataTransfer || activeTaskDrag?.scope !== options.scope || !options.accepts(activeTaskDrag.key)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
-    onHover(true);
+    options.onHover(true, targetAt(event));
   };
   const leave = (event: TaskDragEvent) => {
-    if (!event.relatedTarget || !element.contains(event.relatedTarget)) onHover(false);
+    if (!event.relatedTarget || !element.contains(event.relatedTarget)) options.onHover(false, null);
   };
   const drop = (event: TaskDragEvent) => {
     const key = event.dataTransfer?.getData(taskDragType);
-    if (!key) return;
+    if (!key || activeTaskDrag?.scope !== options.scope || activeTaskDrag.key !== key || !options.accepts(key)) return;
     event.preventDefault();
-    onHover(false);
-    onDrop(key);
+    options.onHover(false, null);
+    options.onDrop(key, targetAt(event));
   };
   element.addEventListener("dragover", over);
   element.addEventListener("dragleave", leave);

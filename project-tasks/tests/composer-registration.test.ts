@@ -98,6 +98,43 @@ describe("composer contributions", () => {
     expect(context.openPanel).toHaveBeenCalledWith("project-tasks");
     removeNotice(); stop();
   });
+  it("completes and undoes the task linked to this composer without sending a message", async () => {
+    const h = host();
+    const itemId = "00000000-0000-4000-8000-000000000007";
+    const launchId = "launch-linked-task";
+    h.client.paseo.agents.list.mockResolvedValueOnce({ entries: [
+      { agent: { id: "agent-1", workspaceId: "execution-workspace", status: "idle", labels: { "project-tasks.launch-id": launchId, "project-tasks.item-id": itemId } } },
+      { agent: { id: "unrelated-agent", workspaceId: "execution-workspace", status: "idle" } },
+    ], subscription: h.subscription } as never);
+    let task = { id: itemId, projectId: "source-project", title: "原任务", status: "doing", revision: 2 };
+    h.client.rpc.mockImplementation(async (contract, input) => {
+      if ((contract as { name: string }).name === "project-notes.launched-task") {
+        expect(input).toEqual({ agentId: "agent-1", itemId, launchId });
+        return task;
+      }
+      if ((contract as { name: string }).name === "project-notes.write") {
+        const write = input as { projectId: string; operation: { id: string; expectedRevision: number; fields: { status: string } } };
+        expect(write).toMatchObject({ projectId: "source-project", operation: { id: itemId, expectedRevision: task.revision } });
+        task = { ...task, status: write.operation.fields.status, revision: task.revision + 1 };
+        return { itemId, replayed: false, board: { projectId: task.projectId, revision: task.revision, items: [{ ...task, kind: "task", body: "", deletedAt: null }] } };
+      }
+      return { status: "ready", revision: "r1", values: { prompts: [] } };
+    });
+    const stop = contribute(h.client as unknown as PluginClientContext);
+    try {
+      await vi.waitFor(() => expect(h.pills.filter(pill => pill.id === "complete-task")).toHaveLength(1));
+      const pill = h.pills.find(entry => entry.id === "complete-task")!;
+      expect(pill).toMatchObject({ agentId: "agent-1", workspaceId: "execution-workspace", button: { label: "完成任务" } });
+      await pill.button.behavior.onPress();
+      expect(task.status).toBe("done");
+      const undo = pill.registration.update.mock.calls.at(-1)![0];
+      expect(undo).toMatchObject({ label: "撤销" });
+      await undo.behavior.onPress();
+      expect(task.status).toBe("doing");
+      expect(pill.registration.update.mock.calls.at(-1)![0]).toMatchObject({ label: "完成任务" });
+      expect(h.client.rpc.mock.calls.map(([contract]) => (contract as { name: string }).name).filter(name => name.includes("write"))).toEqual(["project-notes.write", "project-notes.write"]);
+    } finally { stop(); }
+  });
   const services = (h: ReturnType<typeof host>) => ({ directory: createAgentDirectory(h.client.paseo as never), quick: createQuickStore(h.client as never) });
   const noActions = () => Promise.reject(new Error("not loaded in this test"));
   it("registers pills without reading notes or timelines and reconciles removals and workspace changes", async () => {

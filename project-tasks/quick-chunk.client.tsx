@@ -5,6 +5,7 @@ import { createQuickSender, type QuickActions } from "./client/quick-send";
 import { quickSendRpc } from "./shared/quick-send";
 import { INBOX_PROJECT_ID, writeBoardRpc } from "./shared/board";
 import { quickNoteFields } from "./shared/quick-note";
+import type { TaskWrite } from "./client/task-updates";
 
 /**
  * The one-tap send and the `/notes <text>` capture in a small chunk of their own (0.12.0): the resident stub registers
@@ -16,10 +17,11 @@ import { quickNoteFields } from "./shared/quick-note";
 export default function chunk() { return { api: 1, createSurfaces }; }
 
 let captures = 0;
-function createSurfaces(client: PluginClientContext, extras?: ChunkExtras): QuickActions {
+function createSurfaces(client: PluginClientContext, extras?: ChunkExtras): QuickActions & { writeTask: TaskWrite } {
   followText(extras?.text);
   return {
     quickSend: createQuickSender(input => client.rpc(quickSendRpc, input)),
     captureNote: text => client.rpc(writeBoardRpc, { projectId: INBOX_PROJECT_ID, requestId: `quick-${Date.now().toString(36)}-${++captures}-${Math.random().toString(36).slice(2)}`, operation: { type: "create", fields: quickNoteFields(text) } }),
+    writeTask: input => client.rpc(writeBoardRpc, input),
   };
 }

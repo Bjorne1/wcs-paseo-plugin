@@ -22,6 +22,11 @@ export const BOARD_FILE_LIMIT_BYTES = 32 * 1024 * 1024;
 export const OVERVIEW_LIMIT_BYTES = 32 * 1024 * 1024;
 export const kindSchema = z.enum(["task", "prompt", "idea"]);
 export const statusSchema = z.enum(["todo", "doing", "done"]);
+export const taskPlacementSchema = z.enum(["top", "bottom"]);
+const taskOrderSchema = z.object({
+  key: z.string().regex(/^[0-9a-z]{1,64}$/),
+  offset: z.string().regex(/^[0-9a-z]*[1-9a-z]$/),
+});
 const noteFields = z.object({
   kind: kindSchema,
   title: z.string().trim().max(160),
@@ -62,6 +67,8 @@ export const itemSchema = fieldsSchema.safeExtend({
   updatedAt: z.string(),
   deletedAt: z.string().nullable(),
   historyCount: z.number().int().nonnegative().optional(),
+  taskOrder: taskOrderSchema.optional(),
+  completedAt: z.string().optional(),
 });
 export const snapshotSchema = z.object({
   projectId: z.string(),
@@ -108,10 +115,11 @@ export const writeBoardInputSchema = z.object({
   projectId: z.string().min(1).max(512),
   requestId: z.string().min(8).max(160),
   operation: z.discriminatedUnion("type", [
-    z.object({ type: z.literal("create"), fields: createFieldsSchema }),
+    z.object({ type: z.literal("create"), fields: createFieldsSchema, taskPlacement: taskPlacementSchema.optional() }),
     z.object({
       type: z.literal("update"), id: z.string().uuid(), expectedRevision: z.number().int().positive(),
       fields: notePatchSchema,
+      taskOrder: taskOrderSchema.optional(),
     }),
     z.object({ type: z.literal("delete"), id: z.string().uuid(), expectedRevision: z.number().int().positive() }),
     z.object({ type: z.literal("restore"), id: z.string().uuid(), expectedRevision: z.number().int().positive() }),
@@ -124,6 +132,8 @@ export const writeBoardInputSchema = z.object({
 export type NoteVersion = z.infer<typeof noteVersionSchema>;
 export type NoteKind = z.infer<typeof kindSchema>;
 export type TaskStatus = z.infer<typeof statusSchema>;
+export type TaskPlacement = z.infer<typeof taskPlacementSchema>;
+export type TaskOrder = z.infer<typeof taskOrderSchema>;
 export type NoteFields = z.infer<typeof fieldsSchema>;
 export type BoardItem = z.infer<typeof itemSchema>;
 export type BoardSnapshot = z.infer<typeof snapshotSchema>;

@@ -9,6 +9,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Text, View } from "react-native";
 import { NotesSurface, NotesWorkspacePanel } from "../client/board";
 import { TaskLaunchSettings } from "../client/launch-settings";
+import { TaskBoardSettings } from "../client/task-board-settings";
 import { Icon, Toasts } from "./adapter.jsx";
 import { previewDirectory, previewQuick } from "./live.js";
 import { paseoDark, paseoLight } from "./themes.js";
@@ -26,6 +27,7 @@ document.documentElement.style.colorScheme = light ? "light" : "dark";
 document.body.style.background = theme.colors.surface0;
 const compact = params.has("compact") ? params.get("compact") === "1" : innerWidth < 720;
 const panel = params.get("panel") === "1";
+const Settings = params.get("settings") === "board" ? TaskBoardSettings : TaskLaunchSettings;
 const navigation = params.get("nav") === "0" ? undefined : {
   openAgent: input => globalThis.__notesNavigation.push({ type: "agent", ...input }),
   openWorkspace: input => globalThis.__notesNavigation.push({ type: "workspace", ...input }),
@@ -48,7 +50,7 @@ function HostChrome() {
 createRoot(document.getElementById("root")).render(<QueryClientProvider client={queryClient}>
   <View style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface0 }}>
     {params.get("chrome") !== "0" ? <HostChrome /> : null}
-    <View style={{ flex: 1, minHeight: 0 }}>{params.has("settings") ? <View style={{ padding: 24 }}><TaskLaunchSettings {...props} /></View>
+    <View style={{ flex: 1, minHeight: 0 }}>{params.has("settings") ? <View style={{ padding: 24 }}><Settings {...props} /></View>
       : panel ? <NotesWorkspacePanel {...props} context="workspace" workspaceId="wks_fixture" /> : <NotesSurface {...props} />}</View>
   </View>
   <Toasts theme={theme} />

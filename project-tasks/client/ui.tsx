@@ -120,7 +120,8 @@ export function NoteMeta({ theme, item, project }: { theme: PluginTheme; item: B
       <Text numberOfLines={1} style={[text, { flexShrink: 1 }]}>{project.name}</Text>
       {dot}
     </> : null}
-    <Text numberOfLines={1} style={[text, { flexShrink: 0 }]}>{trashed ? t("ui.deletedAt", { time: relativeTime(item.deletedAt) }) : relativeTime(item.updatedAt)}</Text>
+    <Text numberOfLines={1} style={[text, { flexShrink: 1 }]}>{trashed ? t("ui.deletedAt", { time: relativeTime(item.deletedAt) })
+      : item.completedAt && item.kind === "task" && item.status === "done" ? t("ui.completedAt", { time: relativeTime(item.completedAt) }) : relativeTime(item.updatedAt)}</Text>
   </View>;
 }
 
@@ -150,21 +151,37 @@ function NoteText({ theme, item, project, previewLines }: { theme: PluginTheme; 
   </View>;
 }
 
-/**
- * Board card: status glyph (the one inline action), title, a short excerpt and the colored meta, then what the agents
- * it started are doing (pressing that opens the agent). Tap elsewhere opens the detail.
- */
-export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks }) {
+function CompleteTaskButton({ theme, item, busy, actions }: { theme: PluginTheme; item: BoardItem; busy: boolean; actions: NoteActions }) {
+  return <Button theme={theme} size="sm" variant="ghost" tone="success" icon="Check" label={t("ui.completeTask")}
+    accessibilityLabel={t("ui.moveStatus", { title: noteDisplayTitle(item), status: STATUS_LABELS.done })}
+    disabled={busy} onPress={() => actions.status(item, "done")} />;
+}
+
+function TaskStatusControl({ theme, item, busy, actions }: { theme: PluginTheme; item: BoardItem; busy: boolean; actions: NoteActions }) {
+  return item.status === "doing"
+    ? <View style={{ width: 20, height: 20, alignItems: "center", justifyContent: "center" }}><StatusGlyph theme={theme} status="doing" /></View>
+    : <StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} />;
+}
+
+export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, dragScope, dropEdge }: {
+  theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks;
+  dragScope: string; dropEdge?: "before" | "after";
+}) {
   const { colors } = theme;
   const frame = useRef<View>(null);
-  const dragKey = item.status === "doing" && !busy ? itemKey(item) : null;
-  useEffect(() => dragKey ? enableTaskDrag(frame.current, dragKey) : undefined, [dragKey]);
-  return <PressableFrame theme={theme} frameRef={frame} label={noteDisplayTitle(item)} onPress={() => actions.open(item)} base={colors.surface1} hovered={colors.surface2} style={{ borderWidth: 1, borderColor: colors.border }}>
-    <View style={{ paddingTop: space.md - 2, paddingLeft: space.md - 2 }}><StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} /></View>
-    <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2, paddingVertical: space.md - 2, paddingRight: space.md }]}>
+  const dragKey = itemKey(item);
+  useEffect(() => !busy ? enableTaskDrag(frame.current, dragScope, dragKey) : undefined, [busy, dragScope, dragKey]);
+  return <PressableFrame theme={theme} frameRef={frame} label={noteDisplayTitle(item)} onPress={() => actions.open(item)} base={colors.surface1} hovered={colors.surface2} style={{
+    borderWidth: 1, borderColor: colors.border,
+    ...(dropEdge === "before" ? { borderTopWidth: 2, borderTopColor: colors.accent } : {}),
+    ...(dropEdge === "after" ? { borderBottomWidth: 2, borderBottomColor: colors.accent } : {}),
+  }}>
+    <View style={{ paddingTop: space.md - 2, paddingLeft: space.md - 2 }}><TaskStatusControl theme={theme} item={item} busy={busy} actions={actions} /></View>
+    <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2, paddingVertical: space.md - 2, paddingRight: item.status === "doing" ? 0 : space.md }]}>
       <NoteText theme={theme} item={item} project={project} previewLines={2} />
       {launches && item.deletedAt === null ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
     </View>
+    {item.status === "doing" ? <View style={{ paddingTop: space.xs, paddingRight: space.xs }}><CompleteTaskButton theme={theme} item={item} busy={busy} actions={actions} /></View> : null}
   </PressableFrame>;
 });
 
@@ -174,10 +191,11 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
  */
 export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks }) {
   const { colors } = theme, trashed = item.deletedAt !== null, task = item.kind === "task" && !trashed;
-  const leading = task ? <StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} /> : <KindIcon theme={theme} kind={item.kind} />;
+  const leading = task ? <TaskStatusControl theme={theme} item={item} busy={busy} actions={actions} /> : <KindIcon theme={theme} kind={item.kind} />;
   const title = noteDisplayTitle(item);
   const trailing = trashed ? <View style={{ marginVertical: -space.xs }}><Button theme={theme} label={t("ui.restore")} icon="RotateCcw" size="sm" tone="success" disabled={busy} accessibilityLabel={t("ui.restoreTitle", { title })} onPress={() => actions.restore(item)} /></View>
-    : task ? null : <View style={{ marginVertical: -space.xs, marginRight: -space.xs }}><IconButton theme={theme} icon="Copy" size="sm" label={t("ui.copyTitle", { title: item.title })} onPress={() => actions.copy(item)} /></View>;
+    : task ? item.status === "doing" ? <View style={{ marginVertical: -space.xs }}><CompleteTaskButton theme={theme} item={item} busy={busy} actions={actions} /></View> : null
+    : <View style={{ marginVertical: -space.xs, marginRight: -space.xs }}><IconButton theme={theme} icon="Copy" size="sm" label={t("ui.copyTitle", { title: item.title })} onPress={() => actions.copy(item)} /></View>;
   return <PressableFrame theme={theme} label={title} onPress={() => actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} hovered={colors.surface1} style={{ paddingVertical: 10, paddingHorizontal: space.md }}>
     <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{leading}</View>
     {launches && !trashed ? <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2 }]}>
