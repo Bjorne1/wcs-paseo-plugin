@@ -298,27 +298,32 @@ export class LaunchService {
 
   private async validate(input: LaunchInput, paseo: Paseo): Promise<Prepared> {
     const workspace = input.workspaceId ? paseo.workspaces.ref(input.workspaceId) : null;
-    const [board, projects, current] = await Promise.all([
-      this.boards.read(input.sourceProjectId), this.projects.list(paseo, true),
-      workspace ? withTimeout(workspace.refresh(), 5_000, t("serverLaunch.workspaceLookupTimeout")) : null,
+    const targetProject = this.projects.list(paseo, true).then(projects => {
+      const project = projects.find(p => p.projectId === input.projectId);
+      if (!project) throw new Error(t("serverLaunch.projectMissing"));
+      if (input.isolation === "worktree" && project.projectKind !== "git") throw new Error(t("serverLaunch.worktreeUnsupported"));
+      return launchProject(project);
+    });
+    const directory = workspace
+      ? withTimeout(workspace.refresh(), 5_000, t("serverLaunch.workspaceLookupTimeout")).then(current => {
+        if (!current || !activeWorkspace(current, input.projectId) || !workspace.directory) throw new Error(t("serverLaunch.workspaceUnavailable"));
+        return workspace.directory;
+      })
+      : targetProject.then(project => project.path);
+    const [board, project, providers, profiles] = await Promise.all([
+      this.boards.read(input.sourceProjectId), targetProject,
+      directory.then(cwd => loadLaunchProviders(paseo, cwd)), input.profileId ? agentProfiles(paseo) : [],
     ]);
     const note = board.items.find(x => x.id === input.itemId && !x.deletedAt);
     if (!note) throw new Error(t("serverLaunch.noteMissing"));
-    if (workspace && (!current || !activeWorkspace(current, input.projectId) || !workspace.directory)) throw new Error(t("serverLaunch.workspaceUnavailable"));
-    const project = projects.find(p => p.projectId === input.projectId);
-    if (!project) throw new Error(t("serverLaunch.projectMissing"));
-    if (input.isolation === "worktree" && project.projectKind !== "git") throw new Error(t("serverLaunch.worktreeUnsupported"));
     if (input.baseBranch && (input.baseBranch.startsWith("-") || /[\r\n\0]/.test(input.baseBranch))) throw new Error(t("serverLaunch.invalidBranch"));
-    const [providers, profiles] = await Promise.all([
-      loadLaunchProviders(paseo, workspace?.directory ?? project.projectRootPath), input.profileId ? agentProfiles(paseo) : [],
-    ]);
     const provider = providers.find(p => p.id === input.provider && p.status === "ready");
     if (!provider) throw new Error(t("serverLaunch.providerUnavailable"));
     const model = provider.models.find(m => m.id === input.model);
     if (!model) throw new Error(t("serverLaunch.modelUnavailable"));
     if (input.modeId && !provider.modes.some(m => m.id === input.modeId)) throw new Error(t("serverLaunch.modeUnavailable"));
     if (input.thinkingOptionId && !model.thinkingOptions.some(m => m.id === input.thinkingOptionId)) throw new Error(t("serverLaunch.thinkingUnavailable"));
-    const prepared: Prepared = { project: launchProject(project), workspace };
+    const prepared: Prepared = { project, workspace };
     if (input.profileId) {
       const profile = profiles.find(p => p.id === input.profileId);
       if (!profile || profile.provider !== input.provider || (profile.model && profile.model !== input.model) || (profile.modeId ?? null) !== (input.modeId ?? null) || (profile.thinkingOptionId ?? null) !== (input.thinkingOptionId ?? null)) {
@@ -347,10 +352,13 @@ export class LaunchService {
           } : { kind: "directory", projectId: prepared.project.id, path: prepared.project.path },
         });
       }
-      // Persist each created ID together with the intent for the next side effect.
+      // The daemon owns creation and the first turn under one idempotency key.
       record.workspaceId = workspace.id; record.stage = "creating_agent"; await this.save(record); this.checkAlive();
+      let promptStarted = false;
+      let savingAgentId: Promise<void> | undefined;
       const agent = await workspace.agents.create({
         idempotencyKey: `${PLUGIN_ID}:${input.launchId}:agent`,
+        prompt: input.prompt, clientMessageId: `${PLUGIN_ID}-${input.launchId}`,
         config: {
           provider: `${input.provider}/${input.model}`,
           ...(input.modeId ? { modeId: input.modeId } : {}),
@@ -359,9 +367,26 @@ export class LaunchService {
         },
         title: input.title, autoArchive: false,
         labels: { [LAUNCH_LABEL]: input.launchId, [ITEM_LABEL]: input.itemId },
-      });
-      record.agentId = agent.id; record.stage = "sending"; await this.save(record); this.checkAlive();
-      await agent.send(input.prompt, { messageId: `${PLUGIN_ID}-${input.launchId}` });
+        onEvent: event => {
+          // "accepted" already reserves an ID. Only a provisioned agent has a snapshot.
+          if (event.phase === "agent_ready" && event.agent && !record.agentId) {
+            record.stage = "sending";
+            savingAgentId = this.save({ ...record, agentId: event.agent.id });
+            // The daemon can start the turn while this write syncs. Its error is joined before the terminal save.
+            void savingAgentId.catch(() => {});
+          }
+          if (event.agent) record.agentId = event.agent.id;
+          if (event.phase === "prompt_started") promptStarted = true;
+        },
+      }).finally(() => savingAgentId);
+      record.agentId = agent.id;
+      // A create can complete with an idle agent even when the provider refused the first turn.
+      if (!promptStarted) {
+        // A second observer may receive only the daemon's completed replay.
+        const saved = await this.read(input.launchId);
+        if (saved?.stage === "started" && saved.agentId === agent.id && saved.inputHash === record.inputHash) return;
+        throw new Error(agent.lastError || t("serverLaunch.promptUnconfirmed"));
+      }
       record.startedAt = new Date().toISOString();
       try { await this.boards.markTaskStarted(input.sourceProjectId, input.itemId, input.launchId); }
       catch (error) { record.error = t("serverLaunch.boardStatusFailed", { cause: clip(message(error), 350) }); }

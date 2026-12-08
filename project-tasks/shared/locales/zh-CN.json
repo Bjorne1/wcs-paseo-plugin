@@ -493,6 +493,7 @@
     "thinkingUnavailable": "所选思考档位已不可用，请重新选择。",
     "inbox": "随手记",
     "profileChanged": "Profile 已变化，或与所选模型/模式不一致，请重新选择。",
+    "promptUnconfirmed": "会话已创建，宿主尚未确认初始任务已开始",
     "failedBeforeCreate": "{cause}。尚未创建工作区或代理，可以修改选项后重试。",
     "failedUncertain": "{cause}。工作区或会话可能已经创建，请先检查，不会自动重复启动。"
   },

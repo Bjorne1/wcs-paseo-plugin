@@ -21,7 +21,10 @@ const inputFor = (launchId: string, isolation: LaunchInput["isolation"] = "workt
 /** Mirrors daemon 0.11.1: query matches name/projectId/id, never worktreeSlug. */
 function fakePaseo(workspaces: Workspace[] = []) {
   const send = vi.fn(async () => {});
-  const createAgent = vi.fn(async () => ({ id: "agent-created", send }));
+  const createAgent = vi.fn(async (options: { onEvent: (event: { phase: string; agent?: { id: string }; agentId?: string }) => void }) => {
+    options.onEvent({ phase: "prompt_started" });
+    return { id: "agent-created", send };
+  });
   const api = {
     agents: { list: vi.fn(async () => ({ entries: [] as { agent: { id: string; workspaceId: string; labels: Record<string, string> } }[] })) },
     projects: { list: vi.fn(async () => ({ projects: [{ projectId: note.projectId, projectDisplayName: "示例项目", projectRootPath: "/repo/example", projectKind: "git" }] })), subscribe: vi.fn(() => () => {}) },
@@ -159,10 +162,28 @@ describe("explicit launch intent", () => {
     expect(request).not.toHaveProperty("firstAgentContext");
     expect(request.title).toBe(input.title);
     if (isolation === "worktree") expect(request.source).toMatchObject({ branchName: `notes/${slugFor(input.launchId).slice(6)}`, worktreeSlug: slugFor(input.launchId) });
-    expect(h.send).toHaveBeenCalledWith(input.prompt, { messageId: `project-tasks-${input.launchId}` });
+    expect(h.createAgent).toHaveBeenCalledWith(expect.objectContaining({ prompt: input.prompt, clientMessageId: `project-tasks-${input.launchId}` }));
+    expect(h.send).not.toHaveBeenCalled();
     expect(JSON.stringify([h.api.workspaces.create.mock.calls, h.createAgent.mock.calls, h.send.mock.calls])).not.toContain("PRIVATE_NOTE_ONLY");
     expect(await persisted(input.launchId)).toMatchObject({ projectId: note.projectId, isolation });
     expect(await service.status(input.launchId, h.paseo)).not.toHaveProperty("isolation");
     expect(await service.status(input.launchId, h.paseo)).not.toHaveProperty("projectId");
+  });
+
+  it("keeps a created session with an unconfirmed first turn out of doing and never sends again", async () => {
+    const h = fakePaseo(), input = inputFor("unconfirmed-first-turn");
+    const markTaskStarted = vi.fn();
+    service = new LaunchService({ read: async () => ({ items: [note] }), markTaskStarted } as unknown as BoardStore, projects, root);
+    h.createAgent.mockImplementationOnce(async ({ onEvent }) => {
+      onEvent({ phase: "agent_ready", agent: { id: "agent-created" } });
+      onEvent({ phase: "completed", agent: { id: "agent-created" } });
+      return { id: "agent-created", send: h.send };
+    });
+    await service.start(input, h.paseo);
+    expect(await settle(input.launchId, h.paseo)).toMatchObject({ stage: "uncertain", agentId: "agent-created", error: expect.stringContaining("宿主尚未确认") });
+    expect(await service.start(input, h.paseo)).toMatchObject({ stage: "uncertain", replayed: true });
+    expect(markTaskStarted).not.toHaveBeenCalled();
+    expect(h.createAgent).toHaveBeenCalledTimes(1);
+    expect(h.send).not.toHaveBeenCalled();
   });
 });

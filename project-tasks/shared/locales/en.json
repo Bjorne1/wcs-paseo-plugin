@@ -526,6 +526,7 @@
     "thinkingUnavailable": "The selected thinking level is unavailable. Select another level.",
     "inbox": "Inbox",
     "profileChanged": "The profile changed or no longer matches the selected model or mode. Select it again.",
+    "promptUnconfirmed": "The session was created, but the host has not confirmed that the first turn started",
     "failedBeforeCreate": "{cause}. No workspace or agent was created. Adjust the options and retry.",
     "failedUncertain": "{cause}. A workspace or session may already exist. Check it first; the launch will not be retried automatically."
   },

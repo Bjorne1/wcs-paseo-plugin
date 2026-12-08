@@ -35,7 +35,16 @@ function fakePaseo() {
     if (typeof key === "string" && keys.has(key)) return keys.get(key) as T;
     const value = create(); if (typeof key === "string") keys.set(key, value); return value;
   };
-  const agentHandle = (id: string) => ({ id, send: vi.fn(async (...args: unknown[]) => { log.sends.push([id, ...args]); }) });
+  const createInWorkspace = async (workspaceId: string, agent: Record<string, unknown>, allocateId: () => string) => {
+    const handle = await once(agent.idempotencyKey, () => {
+      log.agents.push({ workspaceId, ...agent });
+      const id = allocateId();
+      if (agent.prompt) log.sends.push([id, agent.prompt, agent.clientMessageId]);
+      return { id, send: vi.fn(async (...args: unknown[]) => { log.sends.push([id, ...args]); }) };
+    });
+    if (agent.prompt && typeof agent.onEvent === "function") agent.onEvent({ phase: "prompt_started" });
+    return handle;
+  };
   const paseo = {
     log, projectListeners, workspaceEntries,
     catalog: { entries: [ready("claude"), { ...ready("codex"), enabled: false }, { ...ready("gemini"), status: "loading", models: [] }] },
@@ -61,16 +70,13 @@ function fakePaseo() {
           id,
           get directory() { return workspaceEntries.find(entry => entry.id === id)?.workspaceDirectory ?? null; },
           refresh: async () => workspaceEntries.find(entry => entry.id === id) ?? null,
-          agents: { create: async (agent: Record<string, unknown>) => once(agent.idempotencyKey, () => {
-            log.agents.push({ workspaceId: id, ...agent });
-            return agentHandle(`existing-agent-${++sequence}`);
-          }) },
+          agents: { create: (agent: Record<string, unknown>) => createInWorkspace(id, agent, () => `existing-agent-${++sequence}`) },
         };
       }),
       create: vi.fn(async (options: Record<string, unknown>) => once(options.idempotencyKey, () => {
         log.workspaces.push(options);
         const id = `wks_${(++sequence).toString(16).padStart(16, "0")}`;
-        return { id, agents: { create: vi.fn(async (agent: Record<string, unknown>) => once(agent.idempotencyKey, () => { log.agents.push({ workspaceId: id, ...agent }); return agentHandle(`agent-${sequence}`); })) } };
+        return { id, agents: { create: (agent: Record<string, unknown>) => createInWorkspace(id, agent, () => `agent-${sequence}`) } };
       })),
     },
     agents: { list: vi.fn(async () => ({ requestId: "r", entries: [] as unknown[], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } })) },
@@ -263,7 +269,7 @@ describe("launch RPCs", () => {
       config: { provider: "claude/m1", modeId: "auto", thinkingOptionId: "high" },
       labels: { "project-tasks.launch-id": "launch-test-0001", "project-tasks.item-id": itemId },
     })]);
-    expect(paseo.log.sends).toEqual([["agent-1", "上线检查\n\n逐项核对", { messageId: "project-tasks-launch-test-0001" }]]);
+    expect(paseo.log.sends).toEqual([["agent-1", "上线检查\n\n逐项核对", "project-tasks-launch-test-0001"]]);
     expect((await call(readBoardRpc, { projectId: "__inbox__" })).items.find(item => item.id === itemId)?.status).toBe("doing");
     expect(paseo.log.workspaces[0]).not.toHaveProperty("firstAgentContext");
     // Double tap / retry: the same intent replays the receipt and creates nothing.
@@ -300,7 +306,7 @@ describe("launch RPCs", () => {
     const itemId = created.board.items[0]!.id;
     await call(launchRpc, launchInput(itemId, { launchId: "launch-source-context", sourceProjectId: "prj_git", prompt: "只执行这个经过修改的任务", title: "新的工作区标题" }));
     expect(await settle(call, "launch-source-context")).toMatchObject({ stage: "started" });
-    expect(paseo.log.sends).toEqual([["agent-1", "只执行这个经过修改的任务", { messageId: "project-tasks-launch-source-context" }]]);
+    expect(paseo.log.sends).toEqual([["agent-1", "只执行这个经过修改的任务", "project-tasks-launch-source-context"]]);
     expect(paseo.log.workspaces[0]).not.toHaveProperty("firstAgentContext");
   });
 

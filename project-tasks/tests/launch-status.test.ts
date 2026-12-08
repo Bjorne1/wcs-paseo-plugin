@@ -161,7 +161,12 @@ describe("launch records on the server", () => {
   });
 
   it("keeps the note and start time in new records without showing them in receipts", async () => {
-    const workspaceCreate = vi.fn(async () => ({ id: "ws-new", agents: { create: vi.fn(async () => ({ id: "agent-new", send: vi.fn(async () => {}) })) } }));
+    const workspaceCreate = vi.fn(async () => ({ id: "ws-new", agents: {
+      create: async ({ onEvent }: { onEvent: (event: { phase: string }) => void }) => {
+        onEvent({ phase: "prompt_started" });
+        return { id: "agent-new" };
+      },
+    } }));
     const paseo = {
       projects: { list: async () => ({ projects: [{ projectId: "prj", projectDisplayName: "示例", projectRootPath: "/repo", projectKind: "git" }] }), subscribe: () => () => {} },
       config: { get: async () => ({ config: { agentProfiles: [] } }) },
