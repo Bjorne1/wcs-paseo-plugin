@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { launchInputSchema, launchReceiptSchema, type LaunchAgent, type LaunchInput, type LaunchOptions, type LaunchOptionsInput, type LaunchProvider, type LaunchReceipt, type LaunchRecord, type WorkspaceChoice } from "../shared/launch";
@@ -13,7 +14,6 @@ import { ProjectDirectory, withTimeout, type PaseoProject } from "./dashboard";
 import { BoardStore, defaultStorageRoot, mapLimit, statKey, syncDirectory } from "./store";
 
 type Paseo = PluginHandlerContext["paseo"];
-type ListProjects = () => Promise<PaseoProject[]>;
 const journalSchema = launchReceiptSchema.omit({ replayed: true }).extend({
   inputHash: z.string(), projectId: launchInputSchema.shape.projectId.optional(), isolation: launchInputSchema.shape.isolation.optional(),
   targetWorkspaceId: launchInputSchema.shape.workspaceId, startedAt: z.string().optional(),
@@ -103,44 +103,44 @@ export async function loadLaunchProviders(paseo: Paseo, cwd?: string): Promise<L
   });
 }
 
-async function loadLaunchOptions(paseo: Paseo, projectId: string | undefined, listProjects: ListProjects, workspaceDirectory?: string) {
-  const projects = (await listProjects()).map(p => ({ id: p.projectId, name: p.projectDisplayName, path: p.projectRootPath, kind: p.projectKind }));
-  const project = projects.find(p => p.id === projectId) ?? null;
-  if (!project) return { projects, project: null, providers: [], profiles: [] };
-  const [providers, settings] = await Promise.all([
-    loadLaunchProviders(paseo, workspaceDirectory ?? project.path),
-    withTimeout(paseo.config.get(), 6_000, t("serverLaunch.optionsTimeout")),
-  ]);
-  return {
-    projects, project, providers,
-    // Never return daemon credentials, environment, or provider config to the client.
-    profiles: (settings.config.agentProfiles ?? []).map(p => ({
-      id: p.id, name: p.name, provider: p.provider, model: p.model ?? null,
-      modeId: p.modeId ?? null, thinkingOptionId: p.thinkingOptionId ?? null,
-    })),
-  };
+function launchProject(p: PaseoProject) {
+  return { id: p.projectId, name: p.projectDisplayName, path: p.projectRootPath, kind: p.projectKind };
+}
+async function agentProfiles(paseo: Paseo) {
+  const { config } = await withTimeout(paseo.config.get(), 6_000, t("serverLaunch.optionsTimeout"));
+  return config.agentProfiles ?? [];
 }
 
 /** A launch is asynchronous, journaled before mutations, and never blindly retried. */
 export class LaunchService {
   private accepting = new Map<string, Promise<LaunchReceipt>>();
-  private active = new Map<string, { record: Journal; done: Promise<void> }>();
+  private active = new Map<string, { record: Journal; done: Promise<void>; finished: AbortSignal }>();
   private stopping = false;
   constructor(private readonly boards: BoardStore, private readonly projects = new ProjectDirectory(), private readonly root = path.join(defaultStorageRoot(), "..", "launches")) {}
 
   async options(paseo: Paseo, input: LaunchOptionsInput) {
-    const projects = await this.projects.list(paseo);
-    const projectId = input.projectId;
-    const listWorkspaces = input.existingWorkspace && projectId && projects.some(project => project.projectId === projectId)
-      ? listActiveWorkspaces(paseo, projectId) : Promise.resolve([]);
-    const [options, previous] = await Promise.all([
-      listWorkspaces.then(async workspaces => {
-        const selected = workspaces.find(workspace => workspace.id === input.workspaceId);
-        return { ...await loadLaunchOptions(paseo, projectId, async () => projects, selected?.path), workspaces };
-      }),
-      this.previousWorkspace(projectId),
-    ]);
+    const history = this.previousWorkspace(input.projectId);
+    const [options, previous] = await Promise.all([this.catalog(paseo, input, history), history]);
     return { ...options, previous };
+  }
+  private async catalog(paseo: Paseo, input: LaunchOptionsInput, history: Promise<WorkspaceChoice>) {
+    const projects = (await this.projects.list(paseo)).map(launchProject);
+    const project = projects.find(p => p.id === input.projectId) ?? null;
+    if (!project) return { projects, project, workspaces: [], profiles: [], providers: [] };
+    const previous = input.usePreviousWorkspace || (input.existingWorkspace && !input.workspaceId) ? await history : null;
+    const reuse = input.usePreviousWorkspace ? previous?.mode === "existing" : input.existingWorkspace;
+    const list = reuse ? listActiveWorkspaces(paseo, project.id) : Promise.resolve([]);
+    const selectedId = reuse ? input.workspaceId ?? previous?.workspaceId : null;
+    const [workspaces, providers, profiles] = await Promise.all([
+      list,
+      selectedId ? list.then(rows => loadLaunchProviders(paseo, rows.find(w => w.id === selectedId)?.path ?? project.path)) : loadLaunchProviders(paseo, project.path),
+      agentProfiles(paseo),
+    ]);
+    // Only display fields of profiles cross the RPC boundary.
+    return { projects, project, workspaces, providers, profiles: profiles.map(p => ({
+      id: p.id, name: p.name, provider: p.provider, model: p.model ?? null,
+      modeId: p.modeId ?? null, thinkingOptionId: p.thinkingOptionId ?? null,
+    })) };
   }
 
   private file(id: string) {
@@ -173,13 +173,14 @@ export class LaunchService {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     // A unique temp file: an overlapping writer (e.g. the old process during a reload) must not interleave bytes.
     const target = this.file(record.launchId), tmp = `${target}.${randomUUID()}.tmp`;
+    let renamed = false;
     try {
       const h = await open(tmp, "wx", 0o600);
       try { await h.writeFile(JSON.stringify(record, null, 2) + "\n"); await h.sync(); }
       finally { await h.close(); }
-      await rename(tmp, target);
+      await rename(tmp, target); renamed = true;
       await syncDirectory(this.root);
-    } finally { await unlink(tmp).catch(() => {}); }
+    } finally { if (!renamed) await unlink(tmp).catch(() => {}); }
   }
   private receipt(record: Journal, replayed = false): LaunchReceipt {
     const { inputHash: _hash, projectId: _project, isolation: _isolation, targetWorkspaceId: _target, startedAt: _started, itemId: _item, sourceProjectId: _source, createdAt: _created, ...receipt } = record;
@@ -188,7 +189,7 @@ export class LaunchService {
   }
   private checkAlive() { if (this.stopping) throw new Error(t("serverLaunch.reloading")); }
 
-  async status(id: string, paseo?: Paseo): Promise<LaunchReceipt | null> {
+  async status(id: string, paseo?: Paseo, waitForCompletion = false): Promise<LaunchReceipt | null> {
     let record = await this.read(id);
     const running = this.active.get(id);
     // rename exposes the terminal journal before directory fsync and run cleanup finish. Wait for our own terminal
@@ -196,6 +197,11 @@ export class LaunchService {
     if (record && terminal(record.stage) && running && terminal(running.record.stage)) {
       await running.done;
       record = await this.read(id);
+    } else if (record && !terminal(record.stage) && running && waitForCompletion) {
+      // Wake on the durable terminal commit. Long provider calls still return progress within two seconds.
+      try { await sleep(2_000, undefined, { signal: running.finished }); }
+      catch (error) { if (!running.finished.aborted) throw error; }
+      return this.status(id, paseo);
     }
     if (!record) return null;
     if (record.stage !== "started" && record.stage !== "rejected" && !this.active.has(id) && !this.accepting.has(id)) {
@@ -280,37 +286,41 @@ export class LaunchService {
     }
     const record: Journal = { launchId: input.launchId, inputHash: this.hash(input), projectId: input.projectId, isolation: input.isolation, targetWorkspaceId: input.workspaceId, itemId: input.itemId, sourceProjectId: input.sourceProjectId, createdAt: new Date().toISOString(), stage: "prepared", workspaceId: null, agentId: null, error: null };
     await this.save(record);
+    const finished = new AbortController();
     const run = Promise.resolve().then(() => this.run(record, input, paseo));
-    this.active.set(input.launchId, { record, done: run });
-    void run.finally(() => { if (this.active.get(input.launchId)?.done === run) this.active.delete(input.launchId); });
+    this.active.set(input.launchId, { record, done: run, finished: finished.signal });
+    void run.finally(() => {
+      if (this.active.get(input.launchId)?.done === run) this.active.delete(input.launchId);
+      finished.abort();
+    });
     return this.receipt(record);
   }
 
   private async validate(input: LaunchInput, paseo: Paseo): Promise<Prepared> {
-    const board = await this.boards.read(input.sourceProjectId);
+    const workspace = input.workspaceId ? paseo.workspaces.ref(input.workspaceId) : null;
+    const [board, projects, current] = await Promise.all([
+      this.boards.read(input.sourceProjectId), this.projects.list(paseo, true),
+      workspace ? withTimeout(workspace.refresh(), 5_000, t("serverLaunch.workspaceLookupTimeout")) : null,
+    ]);
     const note = board.items.find(x => x.id === input.itemId && !x.deletedAt);
     if (!note) throw new Error(t("serverLaunch.noteMissing"));
-    const workspace = input.workspaceId ? paseo.workspaces.ref(input.workspaceId) : null;
-    let directory: string | undefined;
-    if (workspace) {
-      const current = await withTimeout(workspace.refresh(), 5_000, t("serverLaunch.workspaceLookupTimeout"));
-      if (!current || !activeWorkspace(current, input.projectId) || !workspace.directory) throw new Error(t("serverLaunch.workspaceUnavailable"));
-      directory = workspace.directory;
-    }
-    const options = await loadLaunchOptions(paseo, input.projectId, () => this.projects.list(paseo, true), directory);
-    if (!options.project) throw new Error(t("serverLaunch.projectMissing"));
-    if (input.isolation === "worktree" && options.project.kind !== "git") throw new Error(t("serverLaunch.worktreeUnsupported"));
+    if (workspace && (!current || !activeWorkspace(current, input.projectId) || !workspace.directory)) throw new Error(t("serverLaunch.workspaceUnavailable"));
+    const project = projects.find(p => p.projectId === input.projectId);
+    if (!project) throw new Error(t("serverLaunch.projectMissing"));
+    if (input.isolation === "worktree" && project.projectKind !== "git") throw new Error(t("serverLaunch.worktreeUnsupported"));
     if (input.baseBranch && (input.baseBranch.startsWith("-") || /[\r\n\0]/.test(input.baseBranch))) throw new Error(t("serverLaunch.invalidBranch"));
-    const provider = options.providers.find(p => p.id === input.provider && p.status === "ready");
+    const [providers, profiles] = await Promise.all([
+      loadLaunchProviders(paseo, workspace?.directory ?? project.projectRootPath), input.profileId ? agentProfiles(paseo) : [],
+    ]);
+    const provider = providers.find(p => p.id === input.provider && p.status === "ready");
     if (!provider) throw new Error(t("serverLaunch.providerUnavailable"));
     const model = provider.models.find(m => m.id === input.model);
     if (!model) throw new Error(t("serverLaunch.modelUnavailable"));
     if (input.modeId && !provider.modes.some(m => m.id === input.modeId)) throw new Error(t("serverLaunch.modeUnavailable"));
     if (input.thinkingOptionId && !model.thinkingOptions.some(m => m.id === input.thinkingOptionId)) throw new Error(t("serverLaunch.thinkingUnavailable"));
-    const prepared: Prepared = { project: options.project, workspace };
+    const prepared: Prepared = { project: launchProject(project), workspace };
     if (input.profileId) {
-      const { config } = await paseo.config.get();
-      const profile = config.agentProfiles?.find(p => p.id === input.profileId);
+      const profile = profiles.find(p => p.id === input.profileId);
       if (!profile || profile.provider !== input.provider || (profile.model && profile.model !== input.model) || (profile.modeId ?? null) !== (input.modeId ?? null) || (profile.thinkingOptionId ?? null) !== (input.thinkingOptionId ?? null)) {
         throw new Error(t("serverLaunch.profileChanged"));
       }
@@ -337,8 +347,8 @@ export class LaunchService {
           } : { kind: "directory", projectId: prepared.project.id, path: prepared.project.path },
         });
       }
-      record.workspaceId = workspace.id; record.stage = "workspace_ready"; await this.save(record);
-      this.checkAlive(); record.stage = "creating_agent"; await this.save(record); this.checkAlive();
+      // Persist each created ID together with the intent for the next side effect.
+      record.workspaceId = workspace.id; record.stage = "creating_agent"; await this.save(record); this.checkAlive();
       const agent = await workspace.agents.create({
         idempotencyKey: `${PLUGIN_ID}:${input.launchId}:agent`,
         config: {
@@ -350,8 +360,7 @@ export class LaunchService {
         title: input.title, autoArchive: false,
         labels: { [LAUNCH_LABEL]: input.launchId, [ITEM_LABEL]: input.itemId },
       });
-      record.agentId = agent.id; record.stage = "agent_ready"; await this.save(record);
-      this.checkAlive(); record.stage = "sending"; await this.save(record); this.checkAlive();
+      record.agentId = agent.id; record.stage = "sending"; await this.save(record); this.checkAlive();
       await agent.send(input.prompt, { messageId: `${PLUGIN_ID}-${input.launchId}` });
       record.startedAt = new Date().toISOString();
       try { await this.boards.markTaskStarted(input.sourceProjectId, input.itemId, input.launchId); }
@@ -388,11 +397,14 @@ export class LaunchService {
     return { revision, records: records.filter(record => record.itemId === options.itemId || (record.itemId === null && launched.has(record.launchId))), agents };
   }
   private async previousWorkspace(projectId?: string): Promise<WorkspaceChoice> {
-    const started = (await this.scanRecords())
-      .filter(({ record }) => record.stage === "started" && record.workspaceId !== null)
-      .sort((a, b) => (b.startedAt ?? b.record.at).localeCompare(a.startedAt ?? a.record.at));
-    const forProject = projectId ? started.find(entry => entry.projectId === projectId) : undefined;
-    return { mode: started[0]?.targetWorkspaceId ? "existing" : "new", workspaceId: forProject?.record.workspaceId ?? null };
+    let latest: ScannedLaunch | undefined, forProject: ScannedLaunch | undefined;
+    for (const entry of await this.scanRecords()) {
+      if (entry.record.stage !== "started" || entry.record.workspaceId === null) continue;
+      const at = entry.startedAt ?? entry.record.at;
+      if (!latest || at.localeCompare(latest.startedAt ?? latest.record.at) > 0) latest = entry;
+      if (projectId && entry.projectId === projectId && (!forProject || at.localeCompare(forProject.startedAt ?? forProject.record.at) > 0)) forProject = entry;
+    }
+    return { mode: latest?.targetWorkspaceId ? "existing" : "new", workspaceId: forProject?.record.workspaceId ?? null };
   }
 
   private scanned = new Map<string, { key: string; launch: ScannedLaunch | null }>();

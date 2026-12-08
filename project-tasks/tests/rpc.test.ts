@@ -10,7 +10,7 @@ import type { PluginRpcContract, RpcOutput } from "@getpaseo/plugin";
 import type { input as ZodInput } from "zod";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
-import { INBOX_DESCRIPTION, projectsRpc, readBoardRpc, readDashboardRpc, writeBoardRpc, type NoteFields } from "../shared/board";
+import { INBOX_DESCRIPTION, projectsRpc, readBoardRpc, readDashboardRpc, writeBoardChangeRpc, writeBoardRpc, type NoteFields } from "../shared/board";
 import { launchOptionsRpc, launchRpc, launchStatusRpc, type LaunchInput } from "../shared/launch";
 import { launchedTaskRpc } from "../shared/launch-task";
 
@@ -99,6 +99,35 @@ beforeEach(async () => { home = await mkdtemp(join(tmpdir(), "project-notes-rpc-
 afterEach(async () => { await rm(home, { recursive: true, force: true }); });
 
 describe("board RPCs", () => {
+  it("returns one task against matching bytes and reconciles a replay, a same-revision edit and a restored backup", async () => {
+    const { call } = host(fakePaseo()), projectId = "prj_git";
+    const create = { projectId, requestId: "compact-create", operation: { type: "create" as const, fields } };
+    const first = await call(writeBoardChangeRpc, { ...create, baseToken: null });
+    if (!("item" in first)) throw new Error("expected one created task");
+    const dashboard = await call(readDashboardRpc, {});
+    if (dashboard.unchanged) throw new Error("expected full dashboard");
+    expect(dashboard.boards[0]!.token).toBe(first.token);
+    const file = join(home, "plugin-data", "project-tasks", "boards", createHash("sha256").update(projectId).digest("hex") + ".json");
+    const backup = await readFile(file, "utf8");
+    const edit = { projectId, requestId: "compact-edit", operation: { type: "update" as const, id: first.itemId, expectedRevision: 1, fields: { body: "new body" } } };
+    const changed = await call(writeBoardChangeRpc, { ...edit, baseToken: first.token });
+    if (!("item" in changed)) throw new Error("expected one updated task");
+    expect(changed.item).toMatchObject({ revision: 2, body: "new body", historyCount: 1 });
+    expect(changed.item).not.toHaveProperty("historyKeys");
+    const refresh = { revision: dashboard.revision, refreshProjectIds: [projectId], writtenBoards: [{ projectId, token: changed.token }] };
+    expect(await call(readDashboardRpc, refresh)).toMatchObject({ mode: "delta", boards: [] });
+    expect(await call(writeBoardChangeRpc, { ...edit, baseToken: changed.token })).toMatchObject({ replayed: true, board: { token: changed.token, items: [changed.item] } });
+    const external = JSON.parse(await readFile(file, "utf8"));
+    external.items[0].title = "Same revision, different bytes";
+    await writeFile(file, JSON.stringify(external));
+    expect(await call(writeBoardChangeRpc, { ...create, requestId: "after-external-edit", baseToken: changed.token })).toMatchObject({
+      board: { items: [expect.objectContaining({ title: fields.title }), expect.objectContaining({ title: external.items[0].title })] },
+    });
+    await writeFile(file, backup);
+    const restored = await call(readDashboardRpc, refresh);
+    expect(restored).toMatchObject({ mode: "delta", boards: [{ items: [expect.objectContaining({ title: fields.title, body: fields.body })] }] });
+  });
+
   it("registers every contract and serves dashboard deltas through validated RPCs", async () => {
     const paseo = fakePaseo();
     const { call, handlers, cleanup } = host(paseo);
@@ -249,14 +278,19 @@ describe("launch RPCs", () => {
   it("deduplicates concurrent taps and overlapping plugin processes", async () => {
     const paseo = fakePaseo();
     const first = host(paseo), second = host(paseo);
-    const itemId = await seed(first.call);
-    const input = launchInput(itemId, { launchId: "launch-test-0002", isolation: "local", baseBranch: undefined });
-    await Promise.all([first.call(launchRpc, input), first.call(launchRpc, input), second.call(launchRpc, input)]);
-    await settle(first.call, "launch-test-0002");
-    await settle(second.call, "launch-test-0002");
-    expect(paseo.log.workspaces).toHaveLength(1);
-    expect(paseo.log.workspaces[0]!.source).toEqual({ kind: "directory", projectId: "prj_git", path: "/repo/git" });
-    expect(paseo.log.agents).toHaveLength(1);
+    try {
+      const itemId = await seed(first.call);
+      const input = launchInput(itemId, { launchId: "launch-test-0002", isolation: "local", baseBranch: undefined });
+      await Promise.all([first.call(launchRpc, input), first.call(launchRpc, input), second.call(launchRpc, input)]);
+      await settle(first.call, "launch-test-0002");
+      await settle(second.call, "launch-test-0002");
+      expect(paseo.log.workspaces).toHaveLength(1);
+      expect(paseo.log.workspaces[0]!.source).toEqual({ kind: "directory", projectId: "prj_git", path: "/repo/git" });
+      expect(paseo.log.agents).toHaveLength(1);
+    } finally {
+      // Either host can observe the other's terminal receipt before its own run has finished writing.
+      await Promise.all([first.cleanup(), second.cleanup()]);
+    }
   });
 
   it("sends only the edited task text", async () => {
@@ -300,6 +334,10 @@ describe("launch RPCs", () => {
     expect(paseo.log.agents).toEqual([expect.objectContaining({ workspaceId: "available", config: expect.objectContaining({ provider: "claude/m1" }) })]);
     expect(paseo.providers.snapshot).toHaveBeenCalledWith({ cwd: "/repo/worktree" });
     expect((await host(paseo).call(launchOptionsRpc, { projectId: "prj_git" })).previous).toEqual({ mode: "existing", workspaceId: "available" });
+    paseo.providers.snapshot.mockClear();
+    const remembered = await call(launchOptionsRpc, { projectId: "prj_git", usePreviousWorkspace: true });
+    expect(remembered.workspaces?.map(workspace => workspace.id)).toEqual(["available"]);
+    expect(paseo.providers.snapshot.mock.calls).toEqual([[{ cwd: "/repo/worktree" }]]);
     expect((await call(launchOptionsRpc, { projectId: "prj_dir" })).previous).toEqual({ mode: "existing", workspaceId: null });
   });
 

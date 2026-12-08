@@ -247,7 +247,12 @@ test("layout: first item near the top and no horizontal overflow", async ({ page
 test("states: skeleton while loading, a retry when the host is unreachable", async ({ page }) => {
   await open(page, "&scenario=slow");
   await expect(page.getByRole("progressbar", { name: "加载中" }).first()).toBeVisible();
-  await expect(button(page, "新建任务")).toBeDisabled();
+  await button(page, "新建任务").click();
+  const draft = page.getByRole("dialog", { name: "新建任务" });
+  await draft.getByRole("textbox", { name: "正文" }).fill("加载期间创建的草稿");
+  await expect(draft.getByRole("textbox", { name: "正文" })).toHaveValue("加载期间创建的草稿");
+  await draft.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(button(page, "加载期间创建的草稿")).toBeVisible();
   await open(page, "&scenario=error");
   await expect(page.getByText("暂时无法读取手记")).toBeVisible();
   await button(page, "重试").click();

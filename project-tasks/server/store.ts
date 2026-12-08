@@ -12,9 +12,21 @@ import { taskMetadata, taskOrderFor } from "../shared/task-order";
 
 const storedItemSchema = itemSchema.safeExtend({ history: z.array(noteVersionSchema).optional(), historyKeys: z.array(z.string()).optional() });
 const historySchema = z.object({ projectId: z.string(), itemId: z.string().uuid(), versions: z.array(noteVersionSchema), protectedKeys: z.array(z.string()).default([]), committedKeys: z.array(z.string()).optional() });
-const documentSchema = snapshotSchema.extend({ items: z.array(storedItemSchema), version: z.union([z.literal(1), z.literal(2)]), pendingHistory: z.array(z.union([z.string().uuid(), z.object({ itemId: z.string().uuid(), keys: z.array(z.string()) })])).optional(), receipts: z.array(z.object({ requestId: z.string(), hash: z.string(), stableHash: z.string().optional(), itemId: z.string(), removedIds: z.array(z.string().uuid()).optional() })) });
+const documentSchema = snapshotSchema.omit({ token: true }).extend({ items: z.array(storedItemSchema), version: z.union([z.literal(1), z.literal(2)]), pendingHistory: z.array(z.union([z.string().uuid(), z.object({ itemId: z.string().uuid(), keys: z.array(z.string()) })])).optional(), receipts: z.array(z.object({ requestId: z.string(), hash: z.string(), stableHash: z.string().optional(), itemId: z.string(), removedIds: z.array(z.string().uuid()).optional() })) });
 const versionKey = (version: NoteVersion) => createHash("sha256").update(JSON.stringify(version)).digest("hex");
 type BoardDocument = z.infer<typeof documentSchema>;
+const fileToken = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+function publicItem({ history: _history, historyKeys: _keys, ...item }: BoardDocument["items"][number]) {
+  if (item.taskOrder) item.taskOrder = { ...item.taskOrder };
+  return item;
+}
+function copyForWrite(source: BoardDocument): BoardDocument {
+  // History migration and cleanup can change any item or receipt. Nested arrays are replaced, never edited in place.
+  return { ...source, items: source.items.map(item => ({ ...item })), receipts: source.receipts.map(receipt => ({ ...receipt })) };
+}
+function contentBytes(item: BoardDocument["items"][number]) {
+  return Buffer.byteLength(JSON.stringify({ ...fieldsSchema.parse(item), deletedAt: item.deletedAt }));
+}
 /** Cross-process lock: the plugin subprocess and the CLI (bin/notes.mjs) may write the same board. */
 const LOCK_WAIT_MS = 10_000;
 /**
@@ -34,7 +46,7 @@ export interface SkippedBoard extends UnavailableBoard { file: string }
 /** The overview: every board within the size limits, plus the ones left out. */
 export interface BoardEntries { entries: BoardEntry[]; unavailable: SkippedBoard[] }
 export interface StoreOptions { waitMs?: number; staleMs?: number; maxFileBytes?: number; maxTotalBytes?: number }
-type CachedBoard = BoardEntry & { key: string };
+type CachedBoard = { key: string | null; token: string; document: BoardDocument; snapshot?: BoardSnapshot };
 /** A new inode, size, mtime or ctime invalidates a parsed file. */
 export function statKey(s: BigIntStats) { return `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`; }
 function missing(e: unknown) { return (e as NodeJS.ErrnoException).code === "ENOENT"; }
@@ -121,6 +133,8 @@ async function inspect(lock: string): Promise<SeenLock | null> {
 /** Project IDs are hashed. Only plugin-owned files are written. */
 export class BoardStore {
   private queues = new Map<string, Promise<unknown>>();
+  /** Tracks the disk commit through migration and history cleanup for a conditional write. */
+  private contentTokens = new WeakMap<BoardDocument, string | null>();
   /** Parsed boards by file name. Polling re-stats files instead of re-reading and re-validating them. */
   private cache = new Map<string, CachedBoard>();
   /** Project IDs of board files this store has read or written, so a board left out of the overview can be named. */
@@ -132,28 +146,44 @@ export class BoardStore {
   /** The board's file name: the SHA-256 of its project ID. */
   boardFile(projectId: string): string { return createHash("sha256").update(projectId).digest("hex") + ".json"; }
   private filename(projectId: string): string { return path.join(this.root, this.boardFile(projectId)); }
-  /** Fresh read for read-modify-write under the lock; never served from the cache. */
-  private async load(projectId: string): Promise<BoardDocument> {
+  /** Check the file under the lock. Reuse a validated document only for the same inode and timestamps. */
+  private async load(projectId: string, trackToken = false): Promise<BoardDocument> {
+    const name = this.boardFile(projectId);
+    const cached = this.cache.get(name);
     let raw: string;
     try {
-      const h = await open(this.filename(projectId), "r");
+      const h = await open(path.join(this.root, name), "r");
       try {
-        const size = (await h.stat()).size;
+        const info = await h.stat({ bigint: true }), size = Number(info.size);
         if (size > this.options.maxFileBytes) throw new BoardTooLarge(SINGLE.tooLarge, size);
+        if (cached?.key === statKey(info)) {
+          const doc = copyForWrite(cached.document);
+          if (trackToken) this.contentTokens.set(doc, cached.token);
+          return doc;
+        }
         raw = await h.readFile("utf8");
       } finally { await h.close(); }
     } catch (e) {
-      if (missing(e)) return { version: 2, projectId, revision: 0, items: [], receipts: [] };
+      if (missing(e)) {
+        const empty: BoardDocument = { version: 2, projectId, revision: 0, items: [], receipts: [] };
+        if (trackToken) this.contentTokens.set(empty, null);
+        return empty;
+      }
       throw e;
     }
     try {
-      const doc = documentSchema.parse(JSON.parse(raw));
+      const token = trackToken || cached ? fileToken(raw) : undefined;
+      const doc = cached && cached.token === token ? copyForWrite(cached.document) : documentSchema.parse(JSON.parse(raw));
       if (doc.projectId !== projectId) throw new Error("project mismatch");
+      if (trackToken) this.contentTokens.set(doc, token!);
       return doc;
     } catch { throw new Error(SINGLE.invalid); }
   }
   private snapshot(doc: BoardDocument): BoardSnapshot {
-    return { projectId: doc.projectId, revision: doc.revision, items: doc.items.map(({ history: _history, historyKeys: _keys, ...item }) => item) };
+    return { projectId: doc.projectId, revision: doc.revision, items: doc.items.map(publicItem) };
+  }
+  private boardEntry(cached: CachedBoard): BoardEntry {
+    return { token: cached.token, snapshot: cached.snapshot ??= this.snapshot(cached.document) };
   }
   private historyFile(projectId: string, itemId: string) { return path.join(this.root, "history", `${this.boardFile(projectId).slice(0, -5)}.${itemId}.json`); }
   private async historyData(projectId: string, itemId: string): Promise<z.infer<typeof historySchema>> {
@@ -266,13 +296,13 @@ export class BoardStore {
     await this.save(doc, owned, true);
   }
   /** Null when the board file does not exist. Cached snapshots are shared: callers must not mutate them. */
-  private async cached(name: string, messages: typeof SINGLE, known?: BigIntStats | null): Promise<CachedBoard | null> {
+  private async cached(name: string, messages: typeof SINGLE, known?: BigIntStats | null): Promise<BoardEntry | null> {
     const file = path.join(this.root, name);
     try {
       const current = known ?? await stat(file, { bigint: true });
       if (current.size > this.options.maxFileBytes) throw new BoardTooLarge(messages.tooLarge, Number(current.size));
       const hit = this.cache.get(name);
-      if (hit?.key === statKey(current)) return hit;
+      if (hit?.key === statKey(current)) return this.boardEntry(hit);
       const handle = await open(file, "r");
       let raw: string, key: string;
       try {
@@ -281,18 +311,19 @@ export class BoardStore {
         if (opened.size > this.options.maxFileBytes) throw new BoardTooLarge(messages.tooLarge, Number(opened.size));
         key = statKey(opened); raw = await handle.readFile("utf8");
       } finally { await handle.close(); }
+      const token = fileToken(raw);
       let doc: BoardDocument;
       try {
-        doc = documentSchema.parse(JSON.parse(raw));
+        doc = hit?.token === token ? hit.document : documentSchema.parse(JSON.parse(raw));
         if (this.boardFile(doc.projectId) !== name) throw new Error("project mismatch");
       } catch { throw new Error(messages.invalid); }
       if (this.needsMigration(doc) || doc.pendingHistory?.length || doc.receipts.some(receipt => receipt.removedIds?.length) || await this.hasMissingReferences(doc)) {
         await this.withLock(doc.projectId, async owned => { const latest = await this.load(doc.projectId); await this.drainRemovals(latest, owned); await this.drainHistory(latest, owned); await this.migrate(latest, owned); });
         if (statKey(await stat(file, { bigint: true })) !== key) return this.cached(name, messages);
       }
-      const entry: CachedBoard = { key, token: createHash("sha256").update(raw).digest("hex").slice(0, 16), snapshot: this.snapshot(doc) };
+      const entry: CachedBoard = { key, token, document: doc };
       this.cache.set(name, entry); this.names.set(name, doc.projectId);
-      return entry;
+      return this.boardEntry(entry);
     } catch (e) { if (missing(e)) { this.cache.delete(name); return null; } throw e; }
   }
   private async entry(projectId: string, messages: typeof SINGLE): Promise<BoardEntry | null> {
@@ -346,36 +377,55 @@ export class BoardStore {
     };
   }
   private async atomicWrite(target: string, text: string, owned: () => Promise<void>) {
-    await mkdir(this.root, { recursive: true, mode: 0o700 }); await chmod(this.root, 0o700);
+    await chmod(this.root, 0o700); // withLock created the root.
     const folder = path.dirname(target);
-    await mkdir(folder, { recursive: true, mode: 0o700 }); await chmod(folder, 0o700);
+    if (folder !== this.root) { await mkdir(folder, { recursive: true, mode: 0o700 }); await chmod(folder, 0o700); }
     const tmp = target + "." + randomUUID() + ".tmp";
-    let handle;
+    let handle, renamed = false;
     try {
       handle = await open(tmp, "wx", 0o600); await handle.writeFile(text, "utf8"); await handle.sync();
       await handle.close(); handle = undefined;
-      await owned(); await rename(tmp, target);
+      await owned(); await rename(tmp, target); renamed = true;
       await syncDirectory(folder);
       if (folder !== this.root) await syncDirectory(this.root);
-    } finally { await handle?.close().catch(() => {}); await unlink(tmp).catch(() => {}); }
+    } finally { await handle?.close().catch(() => {}); if (!renamed) await unlink(tmp).catch(() => {}); }
   }
   private async save(doc: BoardDocument, owned: () => Promise<void>, cleanup = false, limitMessage = t("serverStore.storageLimit")): Promise<void> {
     doc.version = 2;
     // Compact main files hold only current content. Reserve enough room to trash every active note, even at the limit.
     const reserve = cleanup ? 0 : doc.items.filter(item => item.deletedAt === null).length * 32 + 384;
     let text = JSON.stringify(doc) + "\n";
+    let bytes = Buffer.byteLength(text);
     // Cleanup must remain possible near the limit; discard oldest retry receipts before refusing it.
-    while (cleanup && Buffer.byteLength(text) > this.options.maxFileBytes && doc.receipts.length > 1) {
-      doc.receipts.shift(); text = JSON.stringify(doc) + "\n";
+    let discard = 0;
+    while (cleanup && bytes > this.options.maxFileBytes && discard < doc.receipts.length - 1) {
+      bytes -= Buffer.byteLength(JSON.stringify(doc.receipts[discard++])) + 1; // receipt and following comma
     }
-    if (Buffer.byteLength(text) + reserve > this.options.maxFileBytes) throw new Error(limitMessage);
+    if (bytes + reserve > this.options.maxFileBytes) throw new Error(limitMessage);
+    if (discard) { doc.receipts.splice(0, discard); text = JSON.stringify(doc) + "\n"; }
     const target = this.filename(doc.projectId);
     await this.atomicWrite(target, text, owned);
+    if (this.contentTokens.has(doc)) this.contentTokens.set(doc, fileToken(text));
     this.cache.delete(path.basename(target)); this.names.set(path.basename(target), doc.projectId);
   }
-  async write(raw: WriteBoardInput): Promise<{ board: BoardSnapshot; itemId: string; replayed: boolean }> {
+  private commit(raw: WriteBoardInput, trackToken = false) {
     const input = writeBoardInputSchema.parse(raw);
-    return this.enqueue(input.projectId, () => this.withLock(input.projectId, owned => this.applyLocked(input, owned)));
+    return this.enqueue(input.projectId, () => this.withLock(input.projectId, async owned => this.applyLocked(input, owned, await this.load(input.projectId, trackToken))));
+  }
+  async write(raw: WriteBoardInput) {
+    const { doc, itemId, replayed } = await this.commit(raw);
+    return { board: this.snapshot(doc), itemId, replayed };
+  }
+  async writeChange(raw: WriteBoardInput, baseToken: string | null) {
+    const { doc, itemId, replayed, previousToken } = await this.commit(raw, true);
+    const token = this.contentTokens.get(doc)!;
+    // The next file read verifies these bytes before assigning an inode/timestamp key, even across a concurrent rename.
+    this.cache.set(this.boardFile(doc.projectId), { key: null, token, document: doc });
+    if (!replayed && previousToken === baseToken && (raw.operation.type === "create" || raw.operation.type === "update")) {
+      const item = doc.items.find(item => item.id === itemId);
+      if (item?.kind === "task") return { item: publicItem(item), revision: doc.revision, token, itemId, replayed: false as const };
+    }
+    return { board: { ...this.snapshot(doc), token }, itemId, replayed };
   }
 
   async markTaskStarted(projectId: string, itemId: string, launchId: string): Promise<void> {
@@ -460,11 +510,11 @@ export class BoardStore {
     try { if ((await inspect(lock))?.owner?.token === token) await unlink(lock); }
     catch { /* a lock that cannot be read or removed waits for the holder check */ }
   }
-  private async applyLocked(input: WriteBoardInput, owned: () => Promise<void>, loaded?: BoardDocument) {
-    const doc = loaded ?? await this.load(input.projectId);
+  private async applyLocked(input: WriteBoardInput, owned: () => Promise<void>, doc: BoardDocument) {
     await this.drainRemovals(doc, owned);
     await this.drainHistory(doc, owned);
     await this.migrate(doc, owned);
+    const previousToken = this.contentTokens.get(doc);
     const hash = createHash("sha256").update(JSON.stringify(input.operation)).digest("hex");
     // A CLI retry resolves the current revision again. Its intent, unlike that precondition, stays the same.
     const { expectedRevision: _revision, ...intent } = input.operation as WriteBoardInput["operation"] & { expectedRevision?: number };
@@ -472,11 +522,10 @@ export class BoardStore {
     const receipt = doc.receipts.find(x => x.requestId === input.requestId);
     if (receipt) {
       if (receipt.stableHash ? receipt.stableHash !== stableHash : receipt.hash !== hash) throw new Error(t("serverStore.requestReused"));
-      return { board: this.snapshot(doc), itemId: receipt.itemId, replayed: true };
+      return { doc, itemId: receipt.itemId, replayed: true, previousToken };
     }
-    const contentSize = () => Buffer.byteLength(JSON.stringify(doc.items.map(item => ({ ...fieldsSchema.parse(item), deletedAt: item.deletedAt }))));
-    const beforeContentBytes = contentSize();
     const now = new Date().toISOString(), op = input.operation; let itemId: string;
+    let cleanup = op.type !== "create";
     let removedIds: string[] = [];
     if (op.type === "create") {
       if (doc.items.length >= 4000) throw new Error(t("serverStore.noteLimit"));
@@ -514,6 +563,7 @@ export class BoardStore {
         const order = op.type === "update" ? op.taskOrder : undefined;
         if (order && (item.kind !== "task" || item.status === "done")) throw new Error(t("serverStore.taskOrderUnavailable"));
         const updated = storedItemSchema.parse({ ...item, ...taskMetadata(item, existing, order) });
+        if (op.type === "update" || op.type === "restoreVersion") cleanup = contentBytes(updated) <= contentBytes(existing);
         const contentChanged = ("title" in changes && changes.title !== existing.title) || ("body" in changes && changes.body !== existing.body) || ("kind" in changes && changes.kind !== existing.kind);
         if (contentChanged) {
           const history = await this.history(input.projectId, itemId, existing.historyKeys);
@@ -529,12 +579,11 @@ export class BoardStore {
       }
     }
     doc.revision++; doc.receipts.push({ requestId: input.requestId, hash, stableHash, itemId, ...(removedIds.length ? { removedIds } : {}) }); doc.receipts = doc.receipts.slice(-300);
-    const cleanup = ["delete", "purge", "emptyTrash", "restore", "repairHistory"].includes(op.type) || (op.type !== "create" && contentSize() <= beforeContentBytes);
     const limitMessage = op.type === "restore" ? t("serverStore.restoreLimit") : undefined;
     await this.save(doc, owned, cleanup, limitMessage);
     await this.drainHistory(doc, owned);
     if (removedIds.length) await this.drainRemovals(doc, owned);
     // Keep all migrated versions on disk. Reads expose the latest ten committed content versions.
-    return { board: this.snapshot(doc), itemId, replayed: false };
+    return { doc, itemId, replayed: false, previousToken };
   }
 }

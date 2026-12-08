@@ -3,10 +3,10 @@ import { PLUGIN_ID } from "../shared/plugin-id";
 import { currentLanguage, joinList } from "../shared/i18n";
 import { useRpc, useSettings, useWorkspace, type PluginScreenProps, type PluginSurfaceProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { FlatList, Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
-import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { replaceEqualDeep, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
-import { BOARD_FILE_LIMIT_BYTES, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, noteContentError, noteDisplayTitle, readDashboardRpc, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteKind, type TaskOrder, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
+import { BOARD_FILE_LIMIT_BYTES, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, noteContentError, noteDisplayTitle, projectsRpc, readDashboardRpc, writeBoardChangeRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteKind, type TaskOrder, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
 import { NoteDetail, type QuickToggle } from "./detail";
 import { EditorForm, editorFor, newFields, type Editor } from "./editor";
 import { ActionMenu, Banner, Button, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SplitView, SyncStatus, Toolbar, fontSize, hairline, radius, relativeTime, space, toneColor, type MenuAction } from "./kit";
@@ -32,7 +32,7 @@ export interface NotesServices { directory: AgentDirectory; quick: QuickStore; t
 const kindNoun = (kind: NoteKind) => kind === "task" ? t("board.taskNoun") : kind === "prompt" ? t("board.promptNoun") : t("board.ideaNoun");
 
 type HostProps = PluginSurfaceProps & { services?: NotesServices; params?: PluginScreenProps["params"] };
-type Sheet = { mode: "detail"; key: string } | { mode: "editor"; editor: Editor; returnTo: string | null };
+type Sheet = { mode: "detail"; key: string } | { mode: "editor"; editor: Editor; returnTo: string | null; awaitingProject?: boolean };
 type Section = { key: string; title: string; items: BoardItem[]; collapsible: boolean; status?: TaskStatus; projectId?: string };
 const NO_PROJECTS: BoardProject[] = [];
 const NO_BOARDS: BoardSnapshot[] = [];
@@ -61,6 +61,19 @@ function unavailableText(boards: readonly UnavailableBoard[], projectName: (proj
   return t("board.unavailableProjects", { projects: who, reason: unavailableReason(boards) });
 }
 
+function EditorDialog({ editor, onSave, onClose, onCopy, ...form }: Omit<ComponentProps<typeof EditorForm>, "onChange" | "onSave" | "onCopyDraft"> & {
+  onSave: (draft: Editor) => void; onClose: () => void; onCopy: (text: string) => void;
+}) {
+  // Keystrokes only update the dialog. A new editor or an explicit reload of a conflicting revision remounts it.
+  const [fields, setFields] = useState(editor.fields);
+  return <Modal open title={t(editor.original ? "board.edit" : "board.create", { kind: kindNoun(fields.kind) })} onOpenChange={open => { if (!open) onClose(); }}>
+    <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
+      <EditorForm {...form} editor={{ ...editor, fields }} onChange={patch => setFields(current => ({ ...current, ...patch }))}
+        onSave={() => onSave({ ...editor, fields })} onCopyDraft={() => onCopy(`${fields.title}\n\n${fields.body}`.trim())} />
+    </Modal.Content>
+  </Modal>;
+}
+
 export function NotesSurface(props: PluginSurfaceProps & { services?: NotesServices; params?: PluginScreenProps["params"] }) { return <NotesApp key={props.host.id} {...props} />; }
 
 export function NotesWorkspacePanel(props: PluginWorkspacePanelProps & { services?: NotesServices }) {
@@ -79,15 +92,18 @@ function NotesApp(props: HostProps & { defaultProjectId?: string }) {
   const [collapsed, setCollapsed] = useState(false);
   const visible = useForeground() && !collapsed;
   const dashboard = useQuery({
-    queryKey, retry: false, staleTime: 5_000, refetchOnWindowFocus: false, refetchIntervalInBackground: false,
+    queryKey, retry: false, staleTime: 5_000, refetchOnWindowFocus: false, refetchIntervalInBackground: false, structuralSharing: false,
     queryFn: async (): Promise<DashboardData> => {
       // The query cache is shared by every open view of this host: its revision describes exactly what they show.
       const before = queryClient.getQueryData<DashboardData>(queryKey);
       const known = before?.revision;
-      const update = await loadDashboard({ ...(known ? { revision: known } : {}), ...(before?.pendingProjectIds?.length ? { refreshProjectIds: before.pendingProjectIds } : {}) });
+      const refresh = before?.pendingProjectIds;
+      const pending = new Set(refresh);
+      const writtenBoards = pending.size && before ? before.boards.flatMap(({ projectId, token }) => token && pending.has(projectId) ? [{ projectId, token }] : []) : [];
+      const update = await loadDashboard({ ...(known ? { revision: known } : {}), ...(refresh?.length ? { refreshProjectIds: refresh } : {}), ...(writtenBoards.length ? { writtenBoards } : {}) });
       const current = queryClient.getQueryData<DashboardData>(queryKey);
       if (update.unchanged && !current) return mergeDashboard(undefined, await loadDashboard({}), Date.now());
-      return mergeDashboard(current, update, Date.now(), before?.writeEpoch ?? 0);
+      return replaceEqualDeep(current, mergeDashboard(current, update, Date.now(), before?.writeEpoch ?? 0));
     },
     refetchInterval: query => pollInterval(visible, query.state.data, Date.now()),
   });
@@ -97,7 +113,11 @@ function NotesApp(props: HostProps & { defaultProjectId?: string }) {
     wasVisible.current = visible;
   }, [visible, dashboard.refetch]);
   const patchBoard = useCallback((snapshot: BoardSnapshot) => {
-    queryClient.setQueryData<DashboardData>(queryKey, current => patchDashboard(current, snapshot, Date.now()));
+    queryClient.setQueryData<DashboardData>(queryKey, current => {
+      const next = patchDashboard(current, snapshot, Date.now());
+      // A task patch already shares unchanged items by identity. A deep comparison by index would copy every shifted row.
+      return snapshot.token ? next : replaceEqualDeep(current, next);
+    });
   }, [queryClient, queryKey]);
   useEffect(() => props.services?.tasks?.subscribe(patchBoard), [props.services?.tasks, patchBoard]);
   const onLayout = useCallback((event: LayoutChangeEvent) => {
@@ -115,7 +135,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   dashboard: UseQueryResult<DashboardData, Error>; queryKey: readonly unknown[]; patchBoard: (board: BoardSnapshot) => void; compact: boolean; width: number; defaultProjectId?: string; visible: boolean;
 }) {
   const { colors } = theme;
-  const write = useRpc(writeBoardRpc);
+  const write = useRpc(writeBoardChangeRpc);
+  const loadProjects = useRpc(projectsRpc);
   const taskCreation = useSettings(taskCreationSettings);
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -145,7 +166,19 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const columns = useRef<Partial<Record<TaskStatus, View | null>>>({});
   // Only an explicit refresh shows 同步中; background polls must not re-render the board.
   const [refreshing, setRefreshing] = useState(false);
-  const mutation = useMutation({ mutationFn: (input: WriteBoardInput) => write(input), onSuccess: result => {
+  const mutation = useMutation({ mutationFn: async (input: WriteBoardInput) => {
+    const base = queryClient.getQueryData<DashboardData>(queryKey)?.boards.find(board => board.projectId === input.projectId);
+    const op = input.operation;
+    const task = op.type === "create" ? op.fields.kind === "task"
+      : op.type === "update" && (op.fields.kind ?? base?.items.find(item => item.id === op.id)?.kind) === "task";
+    const baseToken = task ? (base ? base.token : null) : undefined;
+    const result = await write(baseToken === undefined ? input : { ...input, baseToken });
+    if ("board" in result) return result;
+    // The server verified the exact base captured before the RPC, including external edits with the same revision.
+    const previous = base?.items ?? [];
+    const items = op.type === "create" ? [result.item, ...previous] : previous.map(item => item.id === result.itemId ? result.item : item);
+    return { board: { projectId: input.projectId, revision: result.revision, token: result.token, items }, itemId: result.itemId, replayed: result.replayed };
+  }, onSuccess: result => {
     if (services?.tasks) services.tasks.publish(result.board);
     else patchBoard(result.board);
   } });
@@ -245,7 +278,12 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     try { await board.refetch(); } finally { if (mounted.current) setRefreshing(false); }
   };
 
-  const projects = board.data?.projects ?? NO_PROJECTS;
+  const awaitingProject = sheet?.mode === "editor" && !!sheet.awaitingProject;
+  const draftProjects = useQuery({
+    queryKey: [PLUGIN_ID, "projects", host.id, currentLanguage()], queryFn: () => loadProjects({}),
+    enabled: awaitingProject && !board.data?.projects.length, retry: false, refetchOnWindowFocus: false,
+  });
+  const projects = board.data?.projects.length ? board.data.projects : draftProjects.data?.projects ?? NO_PROJECTS;
   const boards = board.data?.boards ?? NO_BOARDS;
   // Quick prompt titles, {{variables}} and trash follow the notes; each entry only from a copy of its note newer than it.
   const latestBoards = useRef(boards);
@@ -293,8 +331,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const needle = settledSearch.trim().toLowerCase();
   const sorted = useMemo(() => (trash ? [...trashedItems] : activeItems.filter(item => item.kind === kind))
     .sort(trash ? byDeletion : kind === "task" ? (a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || compareTasks(a, b) : compareItems), [activeItems, trashedItems, trash, kind]);
-  const indexed = useMemo(() => sorted.map(item => ({ item, text: searchText(item) })), [sorted]);
-  const items = useMemo(() => indexed.filter(entry => !needle || entry.text.includes(needle)).map(entry => entry.item), [indexed, needle]);
+  const items = useMemo(() => needle ? sorted.filter(item => searchText(item).includes(needle)) : sorted, [sorted, needle]);
   const visibleByKey = useMemo(() => new Map(items.map(item => [itemKey(item), item])), [items]);
   const boardView = kind === "task" && !trash && !groupByProject && !compact;
   const split = !compact && !boardView;
@@ -323,23 +360,30 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const editor = sheet?.mode === "editor" ? sheet.editor : null;
   const latestEditorItem = editor?.original ? allItems.find(item => item.id === editor.original?.id && item.projectId === editor.projectId) ?? null : null;
   const editorChangedElsewhere = Boolean(editor?.original && latestEditorItem && latestEditorItem.revision !== editor.original.revision);
-  const creatingDisabled = !board.data || (kind === "task" && (taskCreation.status === "loading" || taskCreation.saving));
+  const taskDefaultsReady = projects.length > 0 && taskCreation.status !== "loading" && !taskCreation.saving;
+  const creatingDisabled = kind !== "task" && !board.data;
+  const recent = taskCreation.status === "ready" ? taskCreation.values.projectId : null;
+  const creationProject = useCallback((noteKind: NoteKind) =>
+    [scopeId, defaultProjectId, noteKind === "task" ? recent : null].find(id => projects.some(project => project.id === id && !project.retired)) ?? INBOX_PROJECT_ID,
+  [scopeId, defaultProjectId, recent, projects]);
+  useEffect(() => {
+    if (awaitingProject && taskDefaultsReady) setSheet(current => current?.mode === "editor" && current.awaitingProject
+      ? { ...current, awaitingProject: false, editor: { ...current.editor, projectId: creationProject("task") } } : current);
+  }, [awaitingProject, taskDefaultsReady, creationProject]);
 
   const openSection = (key: string) => setClosedSections(current => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
   const toggleSection = (key: string) => setClosedSections(current => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
   const openCreate = (status: TaskStatus = "todo") => {
     if (creatingDisabled) return;
     setOperationError(null);
-    const recent = kind === "task" && taskCreation.status === "ready" ? taskCreation.values.projectId : null;
-    const suggested = [scopeId, defaultProjectId, recent].find(id => projects.some(project => project.id === id && !project.retired));
-    setSheet({ mode: "editor", returnTo: null, editor: { original: null, projectId: suggested ?? INBOX_PROJECT_ID, fields: newFields(kind, status) } });
+    setSheet({ mode: "editor", returnTo: null, awaitingProject: kind === "task" && !taskDefaultsReady,
+      editor: { original: null, projectId: creationProject(kind), fields: newFields(kind, status) } });
   };
   const closeSheet = () => { if (sheet?.mode === "editor" && inFlight.current) return; setSheet(null); setOperationError(null); };
   const cancelEditor = () => { setSheet(current => current?.mode === "editor" && current.returnTo ? { mode: "detail", key: current.returnTo } : null); setOperationError(null); };
-  const updateDraft = (fields: Partial<Editor["fields"]>) => setSheet(current => current?.mode === "editor" ? { ...current, editor: { ...current.editor, fields: { ...current.editor.fields, ...fields } } } : current);
-  const save = async () => {
-    if (sheet?.mode !== "editor") return;
-    const { editor: draft, returnTo } = sheet;
+  const save = async (draft: Editor) => {
+    if (sheet?.mode !== "editor" || sheet.awaitingProject) return;
+    const { returnTo } = sheet;
     if (noteContentError(draft.fields)) return;
     if (!projects.some(project => project.id === draft.projectId)) { setOperationError(t("board.invalidProject")); return; }
     const fields = { ...draft.fields, title: draft.fields.title.trim() };
@@ -505,13 +549,13 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   };
   const row = (item: BoardItem) => <NoteRow key={itemKey(item)} theme={theme} item={item} project={showProject && !groupByProject ? projectOf(item.projectId) : null} selected={selectedItem !== null && itemKey(item) === itemKey(selectedItem)} busy={pendingKey === itemKey(item)} actions={actions} launches={launches} />;
   type ListEntry = { key: string; item: BoardItem } | { key: string; section: Section; open: boolean } | { key: string; empty: true };
-  const listEntries = useMemo<ListEntry[]>(() => sections.flatMap(section => {
+  const listEntries = useMemo<ListEntry[]>(() => boardView ? [] : sections.flatMap(section => {
     const open = !section.collapsible || Boolean(needle) || !closedSections.has(section.key);
     const entries: ListEntry[] = section.title ? [{ key: `head:${section.key}`, section, open }] : [];
     if (open) entries.push(...section.items.map(item => ({ key: itemKey(item), item })));
     if (open && section.collapsible && !section.items.length) entries.push({ key: `empty:${section.key}`, empty: true });
     return entries;
-  }), [sections, needle, closedSections]);
+  }), [boardView, sections, needle, closedSections]);
   const list = <FlatList data={listEntries} keyExtractor={entry => entry.key} initialNumToRender={12} maxToRenderPerBatch={12} windowSize={5}
     style={{ flex: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.xs, paddingBottom: space.xxl }}
     renderItem={({ item: entry }) => {
@@ -558,7 +602,6 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     </ScrollView> : null} />;
   else content = list;
 
-  const sheetTitle = sheet?.mode === "editor" ? (sheet.editor.original ? t("board.edit", { kind: kindNoun(sheet.editor.fields.kind) }) : t("board.create", { kind: kindNoun(sheet.editor.fields.kind) })) : sheetItem ? (sheetItem.deletedAt ? t("board.trashDetail", { kind: KIND_LABELS[sheetItem.kind] }) : t("board.detail", { kind: KIND_LABELS[sheetItem.kind] })) : "";
   const completionBanner = completion ? <Banner theme={theme} tone="success" message={t("board.taskCompleted", { title: completion.title })}
     action={{ label: t("board.undoCompletion"), onPress: () => void undoCompletion(completion.undo) }} onDismiss={() => setCompletion(null)} /> : null;
   return <View style={{ flex: 1, minHeight: 0 }}>
@@ -570,20 +613,19 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     {services && kind === "prompt" && !trash ? <QuickStrip theme={theme} entries={quickList} compact={compact} onManage={() => { setQuickError(null); setQuickOpen(true); }} /> : null}
     <View style={{ flex: 1, minHeight: 0 }}>{content}</View>
 
-    <Modal title={sheetTitle} open={sheet !== null && (sheet.mode === "editor" || sheetItem !== null)} onOpenChange={open => { if (!open) closeSheet(); }}>
-      {/* The editor bounds its own scrolling so 保存 stays pinned; the detail is content-sized. */}
-      <Modal.Content scrollable={!editor} contentContainerStyle={editor ? { padding: 0, gap: 0 } : { padding: space.xl, gap: space.lg }}>
-        {sheet?.mode === "detail" && sheetItem ? <>
-          {completionBanner}
-          {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
-          <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} />
-        </> : null}
-        {editor ? <EditorForm theme={theme} editor={editor} projects={projects} projectName={projectName} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
-          onChange={updateDraft} onProject={projectId => setSheet(current => current?.mode === "editor" && !current.editor.original ? { ...current, editor: { ...current.editor, projectId } } : current)}
-          onCancel={cancelEditor} onSave={() => void save()} onCopyDraft={() => void copy(`${editor.fields.title}\n\n${editor.fields.body}`.trim())}
-          onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} /> : null}
+    {sheetItem ? <Modal title={t(sheetItem.deletedAt ? "board.trashDetail" : "board.detail", { kind: KIND_LABELS[sheetItem.kind] })} open onOpenChange={open => { if (!open) closeSheet(); }}>
+      <Modal.Content scrollable contentContainerStyle={{ padding: space.xl, gap: space.lg }}>
+        {completionBanner}
+        {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
+        <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} />
       </Modal.Content>
-    </Modal>
+    </Modal> : null}
+    {editor ? <EditorDialog key={editor.original ? `${itemKey(editor.original)}:${editor.original.revision}` : "create"}
+      theme={theme} editor={editor} projects={awaitingProject ? NO_PROJECTS : projects} projectName={projectName} busy={mutation.isPending} compact={compact}
+      error={operationError ?? (awaitingProject && draftProjects.isError ? errorText(draftProjects.error) : null)} changedElsewhere={editorChangedElsewhere}
+      onProject={projectId => setSheet(current => current?.mode === "editor" && !current.editor.original ? { ...current, editor: { ...current.editor, projectId } } : current)}
+      onCancel={cancelEditor} onClose={closeSheet} onSave={save} onCopy={copy}
+      onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} /> : null}
     <Modal title={t("board.selectProject")} open={scopeOpen} onOpenChange={setScopeOpen}>
       <Modal.Content contentContainerStyle={{ paddingHorizontal: space.md, paddingVertical: space.md, gap: 0 }}>
         <ProjectList theme={theme} projects={scopeOptions} selectedId={scopeId} counts={perProject} unavailable={unavailableIds} loading={board.isPending} onSelect={project => { setScopeId(project.id); setScopeOpen(false); }} />

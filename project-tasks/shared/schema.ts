@@ -70,10 +70,13 @@ export const itemSchema = fieldsSchema.safeExtend({
   taskOrder: taskOrderSchema.optional(),
   completedAt: z.string().optional(),
 });
+export const boardTokenSchema = z.string().regex(/^[0-9a-f]{16}$/);
 export const snapshotSchema = z.object({
   projectId: z.string(),
   revision: z.number().int().nonnegative(),
   items: z.array(itemSchema),
+  /** Hash of the persisted bytes represented by a dashboard or task-write reply. */
+  token: boardTokenSchema.optional(),
 });
 export const projectSchema = z.object({
   id: z.string(),

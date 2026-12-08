@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, noteDisplayTitle, type BoardItem } from "../shared/board";
-import { launchOptionsRpc, launchRpc, launchStatusRpc, type LaunchInput, type LaunchOptions, type LaunchProvider, type LaunchReceipt, type WorkspaceChoice } from "../shared/launch";
+import { launchOptionsRpc, launchRpc, launchStatusRpc, type LaunchInput, type LaunchOptions, type LaunchOptionsInput, type LaunchProvider, type LaunchReceipt, type WorkspaceChoice } from "../shared/launch";
 import type { AgentDefaults } from "../shared/task-settings";
 import { Banner, Button, Divider, aria, MetaLine, ProjectMark, SearchField, Segmented, Skeleton, Spacer, fontSize, hairline, radius, space, toneColor, type Tone } from "./kit";
 import { FieldLabel, FormField, PickerButton } from "./ui";
@@ -20,6 +20,7 @@ type Form = AgentDefaults & {
 type LaunchSession = {
   launchId: string; form: Form; input: LaunchInput | null; receipt: LaunchReceipt | null; error: string | null;
   initialized: boolean; autoOpened: boolean; options: LaunchOptions | null; catalogKey: string | null; agentEdited: boolean; promptEdited: boolean;
+  workspaceLookup: Pick<LaunchOptionsInput, "existingWorkspace" | "workspaceId"> | null;
   sourceTitle: string; sourceBody: string; emptyStatusCount: number;
 };
 const sessions = new Map<string, LaunchSession>();
@@ -66,7 +67,7 @@ function sessionFor(hostId: string, item: BoardItem): LaunchSession {
   const session: LaunchSession = {
     launchId: newLaunchId(),
     form: initialForm(item), input: null, receipt: null, error: null, initialized: false, autoOpened: false,
-    options: null, catalogKey: null, agentEdited: false, promptEdited: false, sourceTitle: item.title, sourceBody: item.body, emptyStatusCount: 0,
+    options: null, catalogKey: null, workspaceLookup: null, agentEdited: false, promptEdited: false, sourceTitle: item.title, sourceBody: item.body, emptyStatusCount: 0,
   };
   sessions.set(key, session);
   return session;
@@ -186,27 +187,28 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const toast = useToast();
   const statusKey = useMemo(() => [PLUGIN_ID, "launch-status", host.id, launchId], [host.id, launchId]);
   const existingWorkspace = form.workspaceMode === "existing";
-  const catalogKey = JSON.stringify([form.projectId, form.workspaceMode, form.workspaceId]);
+  // The server resolves the remembered mode, workspace and its provider directory in this same request.
+  const lookup = { ...(form.projectId ? { projectId: form.projectId } : {}), ...(session.workspaceLookup ?? { usePreviousWorkspace: true }) };
+  const catalogKey = JSON.stringify(lookup);
   const options = useQuery({
     queryKey: [PLUGIN_ID, "launch-options", host.id, currentLanguage(), catalogKey],
-    queryFn: () => optionsRpc({
-      ...(form.projectId ? { projectId: form.projectId } : {}),
-      ...(existingWorkspace ? { existingWorkspace: true, ...(form.workspaceId ? { workspaceId: form.workspaceId } : {}) } : {}),
-    }),
+    queryFn: () => optionsRpc(lookup),
     enabled: open && !submitted, retry: false, refetchOnWindowFocus: false, staleTime: 0,
   });
   const status = useQuery({ queryKey: statusKey, queryFn: async () => {
-    const value = await getStatus({ launchId });
+    const stage = session.receipt?.stage;
+    const waiting = foreground && stage && stage !== "started" && stage !== "uncertain" && stage !== "rejected";
+    const value = await getStatus({ launchId, ...(waiting ? { waitForCompletion: true } : {}) });
     // A previous receipt query may settle after an explicit new intent began.
     if (session.launchId !== launchId) return value;
     session.emptyStatusCount = value ? 0 : session.emptyStatusCount + 1;
     session.receipt = mergeReceipt(session.receipt, value);
     return session.receipt;
-  }, enabled: submitted, retry: false, staleTime: 1000, refetchOnWindowFocus: false, refetchInterval: query => {
+  }, enabled: submitted && !launching, retry: false, staleTime: 1000, refetchOnWindowFocus: false, refetchInterval: query => {
     const stage = query.state.data?.stage ?? session.receipt?.stage;
     if (!foreground || stage === "started" || stage === "uncertain" || stage === "rejected") return false;
     // No durable receipt can also mean a delayed request: retain its exact input and bound polling.
-    return stage ? 2000 : session.emptyStatusCount >= 4 ? false : Math.min(2000 * 2 ** session.emptyStatusCount, 15000);
+    return stage ? (query.state.status === "error" ? 2000 : 200) : session.emptyStatusCount >= 4 ? false : Math.min(2000 * 2 ** session.emptyStatusCount, 15000);
   }, refetchIntervalInBackground: false });
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
@@ -219,12 +221,12 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
       ...session.form,
       ...(!session.agentEdited ? preferredAgent(data) : {}),
       ...(first ? {
-        workspaceMode: data.previous?.mode ?? "new",
+        workspaceMode: session.workspaceLookup ? session.form.workspaceMode : data.previous?.mode ?? "new",
         ...(!session.promptEdited ? { prompt: initialPrompt(session.sourceTitle, session.sourceBody, data.settings?.includeTitle) } : {}),
       } : {}),
     };
     const rememberedWorkspace = data.previous?.workspaceId;
-    if (existingWorkspace && !next.workspaceId && rememberedWorkspace
+    if (next.workspaceMode === "existing" && !next.workspaceId && rememberedWorkspace
       && data.workspaces?.some(workspace => workspace.id === rememberedWorkspace)) {
       next.workspaceId = rememberedWorkspace;
     }
@@ -232,7 +234,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
     session.catalogKey = catalogKey;
     session.form = next;
     setForm(next);
-  }, [open, options.data, options.isFetching, catalogKey, existingWorkspace, session]);
+  }, [open, options.data, options.isFetching, catalogKey, session]);
   const sourceChanged = session.sourceTitle !== item.title || session.sourceBody !== item.body;
   const loadSource = () => {
     if (session.input || submitting.current) return;
@@ -265,6 +267,9 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
     if (editAgent) session.agentEdited = true;
     if (patch.prompt !== undefined) session.promptEdited = true;
     const next = { ...session.form, ...patch };
+    if (patch.workspaceId !== undefined || patch.workspaceMode !== undefined) {
+      session.workspaceLookup = next.workspaceMode === "existing" ? { existingWorkspace: true, ...(next.workspaceId ? { workspaceId: next.workspaceId } : {}) } : {};
+    }
     session.form = next;
     setForm(next);
   };
@@ -330,7 +335,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
     setLaunchId(session.launchId); setReceipt(null); setSubmitted(false); setLaunching(false); setError(null); setNotice(t("launchUi.canEditOptions"));
   };
   const resetForm = () => {
-    session.initialized = false; session.catalogKey = null; session.agentEdited = false; session.promptEdited = false;
+    session.initialized = false; session.catalogKey = null; session.workspaceLookup = null; session.agentEdited = false; session.promptEdited = false;
     session.sourceTitle = item.title; session.sourceBody = item.body;
     session.form = initialForm(item);
     setForm(session.form);
@@ -340,6 +345,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
       session.initialized = false;
       session.catalogKey = null;
       update({ workspaceMode: "new", workspaceId: "", isolation: "local", baseBranch: "" });
+      session.workspaceLookup = null;
     }
     onOpenChange(next);
   };

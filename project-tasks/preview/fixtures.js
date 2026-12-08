@@ -142,6 +142,7 @@ export async function call(method, input) {
   globalThis.__notesCalls.push({ method, input: structuredClone(input) });
   await wait(scenario === "slow" && method === "project-notes.dashboard" ? 3_600_000 : scenario === "slow-write" && method === "project-notes.write" ? 1_500 : 60);
   switch (method) {
+    case "project-notes.projects": return { projects };
     case "project-notes.prompt.environment": return { languages: input.projectId === "__inbox__" ? [] : ["TypeScript"], testCommands: input.projectId === "__inbox__" ? [] : ["npm run test"], notices: [] };
     case "project-notes.history": return { versions: structuredClone(histories.get(input.itemId) ?? []), missing: false, missingCount: 0, itemRevision: board(input.projectId).items.find(item => item.id === input.itemId)?.revision ?? 1 };
     case "project-notes.dashboard": {
@@ -207,7 +208,7 @@ export async function call(method, input) {
       return {
         projects: launchable, project, providers: project ? providers : [], profiles: project ? profiles : [],
         settings: saved?.values ?? { includeTitle: false, agent: null },
-        workspaces: input.existingWorkspace ? activeWorkspaces.filter(workspace => workspace.projectId === input.projectId) : [],
+        workspaces: (input.usePreviousWorkspace ? lastWorkspaceMode === "existing" : input.existingWorkspace) ? activeWorkspaces.filter(workspace => workspace.projectId === input.projectId) : [],
         previous: { mode: lastWorkspaceMode, workspaceId: lastWorkspaces.get(input.projectId) ?? null },
       };
     }

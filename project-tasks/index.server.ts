@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { BoardStore } from "./server/store";
 import { DashboardService, ProjectDirectory, boardProjects } from "./server/dashboard";
-import { projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, writeBoardRpc } from "./shared/board";
+import { projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, writeBoardChangeRpc } from "./shared/board";
 import { LaunchService, loadLaunchProviders } from "./server/launch";
 import { launchAgentOptionsRpc, launchesRpc, launchOptionsRpc, launchRpc, launchStatusRpc } from "./shared/launch";
 import { launchedTaskRpc } from "./shared/launch-task";
@@ -66,7 +66,7 @@ export default function contribute(server: PluginServerContext) {
     };
   });
   handle(launchRpc, (input, { paseo }) => launches.start(input, paseo));
-  handle(launchStatusRpc, (input, { paseo }) => launches.status(input.launchId, paseo));
+  handle(launchStatusRpc, (input, { paseo }) => launches.status(input.launchId, paseo, input.waitForCompletion));
   handle(launchedTaskRpc, (input, { paseo }) => launches.task(input, paseo));
   handle(launchesRpc, async ({ revision, itemId }, { paseo }) => {
     const result = await launches.records(itemId ? { itemId, paseo } : {});
@@ -74,8 +74,8 @@ export default function contribute(server: PluginServerContext) {
   });
   handle(projectsRpc, async (_input, { paseo }) => ({ projects: boardProjects(await projects.list(paseo)) }));
   handle(readBoardRpc, async ({ projectId }) => store.read(projectId));
-  handle(readDashboardRpc, (input, { paseo }) => dashboard.read(paseo, input.revision, input.refreshProjectIds));
+  handle(readDashboardRpc, (input, { paseo }) => dashboard.read(paseo, input.revision, input.refreshProjectIds, input.writtenBoards));
   handle(readHistoryRpc, input => store.readHistory(input.projectId, input.itemId));
-  handle(writeBoardRpc, async input => store.write(input));
+  handle(writeBoardChangeRpc, input => input.baseToken === undefined ? store.write(input) : store.writeChange(input, input.baseToken));
   return async () => { locales.dispose(); deferred.stop(); await launches.stop(); projects.stop(); };
 }

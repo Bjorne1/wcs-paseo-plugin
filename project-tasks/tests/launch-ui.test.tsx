@@ -64,6 +64,21 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => renderer?.unmount()); client?.clear(); vi.useRealTimers(); });
 
 describe("launch request recovery", () => {
+  it("opens with the remembered workspace in one options request and observes completion without a polling tick", async () => {
+    const options = host.handlers.get("project-notes.launch-options")!;
+    host.handlers.set("project-notes.launch-options", async input => ({
+      ...await options(input) as object, previous: { mode: "existing", workspaceId: "ws-remembered" },
+      workspaces: [{ id: "ws-remembered", name: "Remembered", path: "/repo/worktree" }],
+    }));
+    host.handlers.set("project-notes.launch", async input => receipt(input.launchId));
+    host.handlers.set("project-notes.launch-status", async input => input.waitForCompletion ? { ...receipt(input.launchId, "started"), agentId: "agent-1" } : null);
+    await mount();
+    expect(host.calls.filter(call => call.method === "project-notes.launch-options").map(call => call.input)).toEqual([{ projectId: project.id, usePreviousWorkspace: true }]);
+    await press("在此工作区开始"); await advance(0);
+    expect(launches()[0]!.input.workspaceId).toBe("ws-remembered");
+    expect(texts()).toContain("任务已开始");
+  });
+
   it.each(["请求发送前断线", "写入启动记录前失败"])("replays the sealed input after %s, including after remount", async failure => {
     host.handlers.set("project-notes.launch", async () => { throw new Error(failure); });
     await mount();

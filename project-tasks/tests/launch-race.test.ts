@@ -73,6 +73,21 @@ beforeEach(async () => {
 afterEach(async () => { release(); await service?.stop(); projects.stop(); await rm(io.root, { recursive: true, force: true }); });
 
 describe("launch journal completion races", () => {
+  it("wakes a waiting status request after the send and terminal commit", async () => {
+    const h = fakePaseo(), entered = latch(), observed = latch();
+    io.stage = "sending"; io.entered = entered.resolve;
+    service = new LaunchService({ read: async () => ({ items: [note] }), markTaskStarted: async () => {} } as unknown as BoardStore, projects, io.root);
+    await service.start(input, h.paseo); await entered.promise;
+    io.observed = observed.resolve;
+    const status = service.status(launchId, h.paseo, true);
+    await observed.promise;
+    expect(h.send).not.toHaveBeenCalled();
+    release();
+    expect(await status).toMatchObject({ stage: "started", agentId: "created-agent", error: null });
+    expect(h.send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(await readFile(io.file, "utf8")).stage).toBe("started");
+  });
+
   it.each(["uncertain", "started", "rejected"] as const)("waits for its own %s journal fsync before returning or recovering", async stage => {
     const h = fakePaseo(), entered = latch(), observed = latch(); io.stage = stage; io.entered = entered.resolve;
     if (stage === "uncertain") h.createAgent.mockRejectedValueOnce(new Error("创建响应丢失"));

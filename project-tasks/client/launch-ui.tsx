@@ -108,20 +108,23 @@ export function useLaunchLinks({ directory, hostId, enabled, open }: { directory
     return map;
   }, [records]);
   // An agent launched from another app shows in the directory before this board has its record: read once for it.
-  const known = useRef(new Set<string>()), asked = useRef(new Set<string>());
-  known.current = new Set(records.map(record => record.launchId));
+  const known = useMemo(() => new Set(records.map(record => record.launchId)), [records]), asked = useRef(new Set<string>());
   useEffect(() => {
     if (!directory || !active) return;
-    const check = () => {
+    const check = (changed: ReadonlySet<string> | null) => {
       if (!directory.ready()) return;
-      const unknown = directory.list().filter(agent => agent.itemId && agent.launchId && !known.current.has(agent.launchId) && !asked.current.has(agent.launchId));
-      if (!unknown.length) return;
-      for (const agent of unknown) asked.current.add(agent.launchId!);
-      void queryClient.invalidateQueries({ queryKey });
+      const agents = changed ? Array.from(changed, id => directory.get(id)) : directory.list();
+      let refresh = false;
+      for (const agent of agents) {
+        if (!agent?.itemId || !agent.launchId || known.has(agent.launchId) || asked.current.has(agent.launchId)) continue;
+        asked.current.add(agent.launchId);
+        refresh = true;
+      }
+      if (refresh) void queryClient.invalidateQueries({ queryKey });
     };
-    check();
+    check(null);
     return directory.subscribe(check);
-  }, [directory, active, queryClient, queryKey]);
+  }, [directory, active, queryClient, queryKey, known]);
   return useMemo(() => directory ? { directory, records: (itemId: string) => byItem.get(itemId), open } : undefined, [directory, byItem, open]);
 }
 

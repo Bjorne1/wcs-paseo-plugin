@@ -1,6 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import { dashboardUpdateSchema, noteVersionSchema, projectSchema, snapshotSchema, writeBoardInputSchema } from "./schema";
+import { boardTokenSchema, dashboardUpdateSchema, itemSchema, noteVersionSchema, projectSchema, snapshotSchema, writeBoardInputSchema } from "./schema";
 
 export * from "./schema";
 
@@ -16,13 +16,27 @@ export const readBoardRpc = defineRpc({
 });
 export const readDashboardRpc = defineRpc({
   name: "project-notes.dashboard",
-  input: z.object({ revision: z.string().max(128).optional(), refreshProjectIds: z.array(z.string().min(1).max(512)).max(4000).optional() }),
+  input: z.object({
+    revision: z.string().max(128).optional(),
+    refreshProjectIds: z.array(z.string().min(1).max(512)).max(4000).optional(),
+    writtenBoards: z.array(z.object({ projectId: z.string().min(1).max(512), token: boardTokenSchema })).max(4000).optional(),
+  }),
   output: dashboardUpdateSchema,
 });
 export const writeBoardRpc = defineRpc({
   name: "project-notes.write",
   input: writeBoardInputSchema,
   output: z.object({ board: snapshotSchema, itemId: z.string(), replayed: z.boolean() }),
+});
+
+// Both contracts use the existing endpoint. A null base means the caller saw no board; omission requests a full reply.
+export const writeBoardChangeRpc = defineRpc({
+  name: writeBoardRpc.name,
+  input: writeBoardInputSchema.extend({ baseToken: boardTokenSchema.nullable().optional() }),
+  output: z.union([
+    z.object({ item: itemSchema, token: boardTokenSchema, revision: snapshotSchema.shape.revision, itemId: z.string(), replayed: z.literal(false) }),
+    writeBoardRpc.output,
+  ]),
 });
 
 /** Full historical bodies are requested only when the detail view opens them. */

@@ -27,6 +27,7 @@ export const launchOptionsRpc = defineRpc({
   name: "project-notes.launch-options",
   input: z.object({
     projectId: z.string().max(512).optional(),
+    usePreviousWorkspace: z.boolean().optional(),
     existingWorkspace: z.boolean().optional(),
     workspaceId: workspaceIdSchema.optional(),
   }),
@@ -64,7 +65,7 @@ export const launchReceiptSchema = z.object({
 });
 export const launchRpc = defineRpc({ name: "project-notes.launch", input: launchInputSchema, output: launchReceiptSchema });
 export const launchStatusRpc = defineRpc({
-  name: "project-notes.launch-status", input: z.object({ launchId: z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/) }),
+  name: "project-notes.launch-status", input: z.object({ launchId: z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/), waitForCompletion: z.boolean().optional() }),
   output: launchReceiptSchema.nullable(),
 });
 /**

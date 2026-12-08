@@ -200,6 +200,44 @@ describe("unavailable boards", () => {
 });
 
 describe("NotesSurface actions", () => {
+  it("saves a cold task using only the project list while the first overview is still in flight", async () => {
+    let ready!: () => void, listed!: () => void;
+    const overview = new Promise<void>(resolve => { ready = resolve; }), directory = new Promise<void>(resolve => { listed = resolve; });
+    host.handlers.set("project-notes.dashboard", async () => {
+      const initial = { mode: "full", revision: serverRevision, projects, boards: [serverBoard] };
+      await overview; return initial;
+    });
+    host.handlers.set("project-notes.projects", async () => { await directory; return { projects }; });
+    applyWrites();
+    const root = await mount();
+    expect(pressables(root, "新建任务")[0]!.props.disabled).toBe(false);
+    await press(root, "新建任务");
+    const field = () => root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文");
+    await act(async () => field().props.onChangeText("Cold-start draft"));
+    expect(pressables(root, "保存")[0]!.props.disabled).toBe(true);
+    await act(async () => listed()); await advance(0);
+    expect(field().props.value).toBe("Cold-start draft");
+    await press(root, "保存"); await advance(0);
+    expect(writes()[0]!.input).toMatchObject({ projectId: "__inbox__", operation: { fields: { body: "Cold-start draft" } } });
+    await act(async () => ready()); await advance(0);
+    expect(pressables(root, "Cold-start draft")).toHaveLength(1);
+    expect(pressables(root, "上线检查").length).toBeGreaterThan(0);
+  });
+
+  it("merges a compact status write and sends its committed token with the next dashboard poll", async () => {
+    const initialToken = "1".repeat(16), token = "2".repeat(16);
+    serverBoard.token = initialToken;
+    host.handlers.set("project-notes.write", async input => {
+      expect(input.baseToken).toBe(initialToken);
+      return { itemId, revision: 2, token, replayed: false, item: { ...serverBoard.items[0], revision: 2, status: "doing" } };
+    });
+    const root = await mount();
+    await press(root, "上线检查：移到进行中"); await advance(0);
+    expect(pressables(root, "上线检查：移到已完成")).toHaveLength(1);
+    await advance(5_000);
+    expect(dashboardCalls().at(-1)!.input).toMatchObject({ writtenBoards: [{ projectId: "prj_git", token }] });
+  });
+
   it("advances a task from its status glyph with one write, ignoring taps while that write is in flight", async () => {
     let release: () => void = () => {};
     applyWrites();

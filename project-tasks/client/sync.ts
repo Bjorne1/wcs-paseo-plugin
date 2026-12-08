@@ -18,7 +18,15 @@ export const IDLE_AFTER_MS = 60_000;
  * that started before a local write cannot replace that write's result.
  */
 export function mergeDashboard(current: DashboardData | undefined, update: DashboardUpdate, now: number, expectedWriteEpoch?: number): DashboardData {
-  if (current && expectedWriteEpoch !== undefined && expectedWriteEpoch !== (current.writeEpoch ?? 0)) return current;
+  if (current && expectedWriteEpoch !== undefined && expectedWriteEpoch !== (current.writeEpoch ?? 0)) {
+    // A cold task editor can commit before the first overview arrives. Take its other projects, and keep each
+    // locally acknowledged board until the next delta compares its disk token.
+    if (current.projects.length || !current.pendingProjectIds?.length || update.unchanged || update.mode !== "full") return current;
+    const pending = new Set(current.pendingProjectIds);
+    const boards = new Map(update.boards.map(board => [board.projectId, board]));
+    for (const board of current.boards) if (pending.has(board.projectId)) boards.set(board.projectId, board);
+    return { ...mergeDashboard(undefined, { ...update, boards: [...boards.values()] }, now), writeEpoch: current.writeEpoch, pendingProjectIds: current.pendingProjectIds };
+  }
   if (update.unchanged) return current ?? { revision: null, changedAt: now, projects: [], boards: [] };
   if (update.mode === "delta" && update.baseRevision !== current?.revision) return { ...(current ?? { changedAt: now, projects: [], boards: [] }), revision: null };
   // Every server reply with data carries the full list; a write result (or an older server) keeps the current one.

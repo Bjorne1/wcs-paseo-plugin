@@ -1,6 +1,6 @@
 import type { PluginButton, PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
 import { launchedTaskRpc, type LaunchedTask, type LaunchTaskLink } from "../shared/launch-task";
-import { noteDisplayTitle } from "../shared/schema";
+import { noteDisplayTitle, type BoardItem } from "../shared/schema";
 import { t } from "../shared/text";
 import type { AgentDirectory } from "./agent-directory";
 import { TASK_UNDO_MS, boardRequestId, completionUndo, type TaskUndo, type TaskUpdates, type TaskWrite } from "./task-updates";
@@ -100,10 +100,13 @@ export function contributeTaskPills(client: PluginClientContext, directory: Agen
   }
 
   const stopUpdates = updates.subscribe(board => {
+    let byId: Map<string, BoardItem> | undefined;
     for (const entry of entries.values()) {
       if (entry.projectId !== board.projectId) continue;
-      const item = board.items.find(candidate => candidate.id === entry.link.itemId);
-      setTask(entry, item?.kind === "task" && item.deletedAt === null ? { ...item, title: noteDisplayTitle(item) } : null);
+      if (entries.size > 1) byId ??= new Map(board.items.map(item => [item.id, item]));
+      const item = byId ? byId.get(entry.link.itemId) : board.items.find(candidate => candidate.id === entry.link.itemId);
+      const task = item?.kind === "task" && item.deletedAt === null ? { id: item.id, projectId: item.projectId, revision: item.revision, status: item.status, title: noteDisplayTitle(item) } : null;
+      if (entry.busy || entry.task?.revision !== task?.revision || entry.task?.status !== task?.status || entry.task?.title !== task?.title) setTask(entry, task);
     }
   });
   const stopLanguage = onLanguageChange(() => { for (const entry of entries.values()) draw(entry); });
