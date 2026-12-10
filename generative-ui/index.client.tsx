@@ -78,7 +78,7 @@ export default function contribute(client: PluginClientContext) {
 
   client.addSettingsScreen({
     id: "preferences",
-    title: "Generative UI",
+    title: "WCS Generative UI",
     icon: "LayoutGrid",
     Component: GenUiSettingsScreen,
   });

@@ -1,6 +1,6 @@
 {
   "id": "wcs-genui",
-  "name": "Generative UI",
+  "name": "WCS Generative UI",
   "description": "Agents answer with charts, diagrams, maps, plans and forms rendered inline in the chat.",
   "icon": "assets/icon.png",
   "media": [

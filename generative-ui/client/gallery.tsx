@@ -153,7 +153,7 @@ function GalleryBody({
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
         <View style={{ gap: 2, flex: 1 }}>
           <Text style={{ color: theme.colors.foreground, fontSize: compact ? 18 : 22, fontWeight: "700" }}>
-            Generative UI Gallery
+            WCS Generative UI Gallery
           </Text>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12.5 }}>
             {COMPONENT_COUNT} components in 10 groups · {files.length} live examples
